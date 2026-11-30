@@ -1,8 +1,14 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import type { Chess, Color, PieceSymbol, Square } from 'chess.js';
-import type { BoardTheme, CameraPreset, LegalTarget } from '../types/chess';
+import type { Chess, Color, Square } from 'chess.js';
+import type { BoardTheme, CameraPreset } from '../types/chess';
+import type {
+  BoardGrid,
+  UnifiedBoardSyncOptions,
+  UnifiedLegalTarget,
+  UnifiedPieceCode,
+} from '../types/boardGame';
 import {
   createBoardTextures,
   createContactShadowTexture,
@@ -30,7 +36,7 @@ export function squareToWorld(sq: Square, target = new THREE.Vector3()): THREE.V
 interface ActivePieceEntry {
   key: string;
   square: Square;
-  type: PieceSymbol;
+  type: UnifiedPieceCode;
   color: Color;
   group: THREE.Group;
   anim: {
@@ -40,6 +46,14 @@ interface ActivePieceEntry {
     elapsed: number;
     duration: number;
     arcHeight: number;
+  };
+  flipAnim?: {
+    active: boolean;
+    fromRotX: number;
+    toRotX: number;
+    elapsed: number;
+    duration: number;
+    delay: number;
   };
   targetScale: number;
 }
@@ -687,7 +701,7 @@ export class ChessSceneController {
     });
     this.disposableMaterials.push(dotMat, capMat);
 
-    for (let i = 0; i < 32; i++) {
+    for (let i = 0; i < 40; i++) {
       const m = new THREE.Mesh(dotGeo, dotMat);
       m.rotation.x = -Math.PI / 2;
       m.position.y = 0.015;
@@ -792,11 +806,38 @@ export class ChessSceneController {
     }
   ) {
     const board = chess.board();
-    const desired = new Map<Square, { type: PieceSymbol; color: Color }>();
+    const grid: BoardGrid = board.map((row) =>
+      row.map((cell) => (cell ? { type: cell.type, color: cell.color } : null))
+    );
+    let checkSq: Square | null = null;
+    if (chess.inCheck()) {
+      const turn = chess.turn();
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = board[r][c];
+          if (p && p.type === 'k' && p.color === turn) {
+            checkSq = `${FILES[c]}${8 - r}` as Square;
+          }
+        }
+      }
+    }
+    this.syncBoardGrid(grid, {
+      animateMove: options?.animateMove,
+      lastMove: options?.lastMove,
+      checkSquare: checkSq,
+      totalInitialPieces: 32,
+    });
+    if (chess.isCheckmate()) {
+      this.checkmateTimer = 2.6;
+    }
+  }
+
+  public syncBoardGrid(grid: BoardGrid, options?: UnifiedBoardSyncOptions) {
+    const desired = new Map<Square, { type: UnifiedPieceCode; color: Color }>();
 
     for (let r = 0; r < 8; r++) {
       for (let c = 0; c < 8; c++) {
-        const cell = board[r][c];
+        const cell = grid[r]?.[c];
         if (cell) {
           const sq = `${FILES[c]}${8 - r}` as Square;
           desired.set(sq, { type: cell.type, color: cell.color });
@@ -807,98 +848,164 @@ export class ChessSceneController {
     const animateMove = Boolean(options?.animateMove && options?.lastMove);
     const lastMove = options?.lastMove;
 
-    // Handle capture impact FX synced with landing (~0.21s)
     if (animateMove && lastMove && !lastMove.isCapture) {
       const targetWorld = squareToWorld(lastMove.to, new THREE.Vector3());
       this.spawnShockwave(targetWorld, 0xd4af53, 0.42, 1.8);
     }
 
-    // Check if we can smoothly transfer the moved piece's 3D group from `from` -> `to`
     const nextEntries = new Map<Square, ActivePieceEntry>();
 
     if (animateMove && lastMove) {
-      // Capture victim with knockback flying arc + impact explosion on landing
-      const victim =
-        this.pieceEntries.get(lastMove.to) ??
-        (lastMove.isCapture
-          ? this.pieceEntries.get(`${lastMove.to[0]}${lastMove.from[1]}` as Square)
-          : undefined);
-
-      if (victim) {
-        const victimSq = victim.square;
-        this.pieceEntries.delete(victimSq);
-        const impactPos = squareToWorld(lastMove.to, new THREE.Vector3());
-        const weightIntensity =
-          victim.type === 'q' ? 1.45 : victim.type === 'r' ? 1.2 : victim.type === 'p' ? 0.85 : 1.05;
-
-        this.pendingImpacts.push({
-          squareWorld: impactPos,
-          timer: 0.19,
-          intensity: weightIntensity,
-          colorHex: victim.color === 'w' ? 0xfbbf24 : 0xf97316,
-        });
-        this.movePieceToCapturedTray(victim, true, 0.19);
-      }
-
-      // Transfer moving piece
-      const mover = this.pieceEntries.get(lastMove.from);
-      const targetSpec = desired.get(lastMove.to);
-      if (mover && targetSpec) {
-        this.pieceEntries.delete(lastMove.from);
-        if (mover.type !== targetSpec.type) {
-          // Promotion: replace mesh cleanly at `to`
-          this.piecesGroup.remove(mover.group);
-          const promotedGroup = this.pieceCache.buildPiece(
-            targetSpec.type,
-            targetSpec.color,
-            this.pieceMaterials
-          );
-          const fromPos = mover.group.position.clone();
+      // Handle Othello disc placement drop-in
+      if (lastMove.isPlacement) {
+        const spec = desired.get(lastMove.to);
+        if (spec) {
+          const group = this.pieceCache.buildPiece(spec.type, spec.color, this.pieceMaterials);
           const toPos = squareToWorld(lastMove.to, new THREE.Vector3());
-          promotedGroup.position.copy(fromPos);
-          this.tagPieceGroup(promotedGroup, lastMove.to);
-          this.piecesGroup.add(promotedGroup);
-          this.spawnCaptureBurst(toPos, 0x38bdf8);
-
+          const fromPos = toPos.clone();
+          fromPos.y = 0.78;
+          group.position.copy(fromPos);
+          this.tagPieceGroup(group, lastMove.to);
+          this.piecesGroup.add(group);
           nextEntries.set(lastMove.to, {
-            key: `${targetSpec.color}${targetSpec.type}`,
+            key: `${spec.color}${spec.type}`,
             square: lastMove.to,
-            type: targetSpec.type,
-            color: targetSpec.color,
-            group: promotedGroup,
+            type: spec.type,
+            color: spec.color,
+            group,
             anim: {
               active: true,
               from: fromPos,
               to: toPos,
               elapsed: 0,
-              duration: 0.28,
-              arcHeight: 0.72,
+              duration: 0.24,
+              arcHeight: 0.08,
             },
             targetScale: 1,
           });
-        } else {
-          const fromPos = mover.group.position.clone();
-          const toPos = squareToWorld(lastMove.to, new THREE.Vector3());
-          mover.square = lastMove.to;
-          this.tagPieceGroup(mover.group, lastMove.to);
-          mover.anim = {
-            active: true,
-            from: fromPos,
-            to: toPos,
-            elapsed: 0,
-            duration: 0.28,
-            arcHeight: targetSpec.type === 'n' ? 0.92 : 0.56,
-          };
-          nextEntries.set(lastMove.to, mover);
         }
       }
 
-      // If castling, also slide the Rook smoothly!
+      // Handle Othello flipped discs (smooth 180-degree mid-air flip)
+      if (lastMove.flippedSquares && lastMove.flippedSquares.length > 0) {
+        lastMove.flippedSquares.forEach((flipSq, idx) => {
+          const existing = this.pieceEntries.get(flipSq);
+          const spec = desired.get(flipSq);
+          if (existing && spec && existing.type === 'od' && spec.type === 'od') {
+            this.pieceEntries.delete(flipSq);
+            const flipPivot = existing.group.getObjectByName('flipPivot');
+            const currentRotX = flipPivot ? flipPivot.rotation.x : existing.color === 'w' ? 0 : Math.PI;
+            const targetRotX = currentRotX + Math.PI;
+            existing.color = spec.color;
+            existing.key = `${spec.color}${spec.type}`;
+            existing.flipAnim = {
+              active: true,
+              fromRotX: currentRotX,
+              toRotX: targetRotX,
+              elapsed: 0,
+              duration: 0.36,
+              delay: Math.min(idx * 0.045, 0.28),
+            };
+            const fxPos = squareToWorld(flipSq, new THREE.Vector3());
+            this.spawnShockwave(fxPos, 0x38bdf8, 0.42, 1.45);
+            nextEntries.set(flipSq, existing);
+          }
+        });
+      }
+
+      // Handle captured squares (Chess single/en-passant, Makruk, or Checkers)
+      const capSquares: Square[] =
+        lastMove.capturedSquares ??
+        (lastMove.isCapture ? [lastMove.to] : []);
+
+      for (const capSq of capSquares) {
+        const victim = this.pieceEntries.get(capSq);
+        if (victim) {
+          this.pieceEntries.delete(capSq);
+          const impactPos = squareToWorld(lastMove.to, new THREE.Vector3());
+          const weightIntensity =
+            victim.type === 'q' || victim.type === 'mk'
+              ? 1.45
+              : victim.type === 'r' || victim.type === 'mr' || victim.type === 'ck'
+                ? 1.2
+                : 0.95;
+
+          this.pendingImpacts.push({
+            squareWorld: impactPos,
+            timer: 0.19,
+            intensity: weightIntensity,
+            colorHex: victim.color === 'w' ? 0xfbbf24 : 0xf97316,
+          });
+          this.movePieceToCapturedTray(victim, true, 0.19);
+        }
+      }
+
+      // Transfer moving piece (when not a placement-only game)
+      if (!lastMove.isPlacement) {
+        const mover = this.pieceEntries.get(lastMove.from);
+        const targetSpec = desired.get(lastMove.to);
+        if (mover && targetSpec) {
+          this.pieceEntries.delete(lastMove.from);
+          if (mover.type !== targetSpec.type) {
+            // Promotion (Chess / Makruk Bia Ngai / Checkers King): replace mesh cleanly
+            this.piecesGroup.remove(mover.group);
+            const promotedGroup = this.pieceCache.buildPiece(
+              targetSpec.type,
+              targetSpec.color,
+              this.pieceMaterials
+            );
+            const fromPos = mover.group.position.clone();
+            const toPos = squareToWorld(lastMove.to, new THREE.Vector3());
+            promotedGroup.position.copy(fromPos);
+            this.tagPieceGroup(promotedGroup, lastMove.to);
+            this.piecesGroup.add(promotedGroup);
+            this.spawnCaptureBurst(toPos, 0x38bdf8);
+
+            nextEntries.set(lastMove.to, {
+              key: `${targetSpec.color}${targetSpec.type}`,
+              square: lastMove.to,
+              type: targetSpec.type,
+              color: targetSpec.color,
+              group: promotedGroup,
+              anim: {
+                active: true,
+                from: fromPos,
+                to: toPos,
+                elapsed: 0,
+                duration: 0.28,
+                arcHeight: 0.72,
+              },
+              targetScale: 1,
+            });
+          } else {
+            const fromPos = mover.group.position.clone();
+            const toPos = squareToWorld(lastMove.to, new THREE.Vector3());
+            mover.square = lastMove.to;
+            this.tagPieceGroup(mover.group, lastMove.to);
+            mover.anim = {
+              active: true,
+              from: fromPos,
+              to: toPos,
+              elapsed: 0,
+              duration: 0.28,
+              arcHeight:
+                targetSpec.type === 'n' || targetSpec.type === 'mn' || lastMove.isCapture
+                  ? 0.85
+                  : 0.52,
+            };
+            nextEntries.set(lastMove.to, mover);
+          }
+        }
+      }
+
+      // If castling in Chess / Chess960, also slide the Rook smoothly!
       if (lastMove.isCastle) {
         const rank = lastMove.to[1];
         const isKingside = lastMove.to[0] === 'g';
-        const rookFrom = `${isKingside ? 'h' : 'a'}${rank}` as Square;
-        const rookTo = `${isKingside ? 'f' : 'd'}${rank}` as Square;
+        const rookFrom =
+          lastMove.castleRook?.from ?? (`${isKingside ? 'h' : 'a'}${rank}` as Square);
+        const rookTo =
+          lastMove.castleRook?.to ?? (`${isKingside ? 'f' : 'd'}${rank}` as Square);
         const rook = this.pieceEntries.get(rookFrom);
         if (rook) {
           this.pieceEntries.delete(rookFrom);
@@ -950,14 +1057,15 @@ export class ChessSceneController {
       }
     });
 
-    // Clean up any leftover pieces not in desired (e.g., undo or reset)
+    // Clean up any leftover pieces not in desired
     this.pieceEntries.forEach((entry) => {
       this.piecesGroup.remove(entry.group);
     });
     this.pieceEntries = nextEntries;
 
-    // Reset captured tray cleanly if full board reset
-    if (desired.size === 32 && this.capturedGroups.length > 0) {
+    // Reset captured tray if initial board reset
+    const initTotal = options?.totalInitialPieces ?? 32;
+    if (!animateMove && desired.size === initTotal && this.capturedGroups.length > 0) {
       this.clearCapturedTray();
     }
 
@@ -965,7 +1073,7 @@ export class ChessSceneController {
     if (lastMove) {
       squareToWorld(lastMove.from, this.lastMoveFromMesh.position);
       this.lastMoveFromMesh.position.y = 0.008;
-      this.lastMoveFromMesh.visible = true;
+      this.lastMoveFromMesh.visible = !lastMove.isPlacement;
 
       squareToWorld(lastMove.to, this.lastMoveToMesh.position);
       this.lastMoveToMesh.position.y = 0.009;
@@ -976,29 +1084,19 @@ export class ChessSceneController {
     }
 
     // Update Check Aura
-    if (chess.inCheck()) {
-      const turn = chess.turn();
-      let kingSq: Square | null = null;
-      this.pieceEntries.forEach((entry, sq) => {
-        if (entry.type === 'k' && entry.color === turn) {
-          kingSq = sq;
-        }
-      });
-      this.checkSquare = kingSq;
-      if (kingSq) {
-        squareToWorld(kingSq, this.checkAuraMesh.position);
-        this.checkAuraMesh.position.y = 0.016;
-        this.checkAuraMesh.visible = true;
-      }
+    const checkSq = options?.checkSquare ?? null;
+    this.checkSquare = checkSq;
+    if (checkSq) {
+      squareToWorld(checkSq, this.checkAuraMesh.position);
+      this.checkAuraMesh.position.y = 0.016;
+      this.checkAuraMesh.visible = true;
     } else {
-      this.checkSquare = null;
       this.checkAuraMesh.visible = false;
     }
+  }
 
-    // Trigger fireworks if checkmate
-    if (chess.isCheckmate()) {
-      this.checkmateTimer = 2.6;
-    }
+  public triggerVictoryFireworks() {
+    this.checkmateTimer = 2.6;
   }
 
   public clearCapturedTray() {
@@ -1056,7 +1154,7 @@ export class ChessSceneController {
     });
   }
 
-  public setSelectionAndLegalMoves(selected: Square | null, legalTargets: LegalTarget[]) {
+  public setSelectionAndLegalMoves(selected: Square | null, legalTargets: UnifiedLegalTarget[]) {
     this.selectedSquare = selected;
 
     if (selected) {
@@ -1273,7 +1371,7 @@ export class ChessSceneController {
 
     this.controls.update();
 
-    // Piece movement arcs & selected hover lift
+    // Piece movement arcs, Othello disc flips & selected hover lift
     this.pieceEntries.forEach((entry, sq) => {
       if (entry.anim.active) {
         entry.anim.elapsed += dt;
@@ -1285,6 +1383,30 @@ export class ChessSceneController {
         if (rawT >= 1) {
           entry.anim.active = false;
           entry.group.position.copy(entry.anim.to);
+        }
+      } else if (entry.flipAnim?.active) {
+        if (entry.flipAnim.delay > 0) {
+          entry.flipAnim.delay -= dt;
+        } else {
+          entry.flipAnim.elapsed += dt;
+          const rawT = Math.min(entry.flipAnim.elapsed / entry.flipAnim.duration, 1);
+          const ease = 1 - Math.pow(1 - rawT, 3);
+          const flipPivot = entry.group.getObjectByName('flipPivot');
+          if (flipPivot) {
+            flipPivot.rotation.x = THREE.MathUtils.lerp(
+              entry.flipAnim.fromRotX,
+              entry.flipAnim.toRotX,
+              ease
+            );
+            flipPivot.position.y = 0.074 + Math.sin(rawT * Math.PI) * 0.56;
+          }
+          if (rawT >= 1) {
+            entry.flipAnim.active = false;
+            if (flipPivot) {
+              flipPivot.rotation.x = entry.color === 'w' ? 0 : Math.PI;
+              flipPivot.position.y = 0.074;
+            }
+          }
         }
       } else {
         const targetY = this.selectedSquare === sq ? 0.16 + Math.sin(elapsedSec * 4) * 0.025 : 0;

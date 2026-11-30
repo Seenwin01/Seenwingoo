@@ -139,6 +139,27 @@ class ChessSoundEngine {
     this.playMove(0.11);
   }
 
+  public playFlip() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    this.playMove(0);
+    const now = ctx.currentTime + 0.08;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(580, now + 0.12);
+
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.16);
+  }
+
   public playCheck() {
     const ctx = this.ensureContext();
     if (!ctx) return;

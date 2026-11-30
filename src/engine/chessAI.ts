@@ -1,6 +1,6 @@
 import { Chess, type Color, type Move, type PieceSymbol } from 'chess.js';
-import type { AIDifficulty } from '../types/chess';
-import { PIECE_VALUES } from '../types/chess';
+import type { AIDifficulty } from '../types/chess.ts';
+import { PIECE_VALUES } from '../types/chess.ts';
 
 // Piece-square tables from White's perspective (row 0 = rank 8, row 7 = rank 1)
 const PAWN_PST = [

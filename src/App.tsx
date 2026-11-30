@@ -1,37 +1,71 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Chess, type Color, type Move, type PieceSymbol, type Square } from 'chess.js';
-import { soundEngine } from './audio/soundEngine';
-import { GameHUD } from './components/GameHUD';
+import type { Color, PieceSymbol, Square } from 'chess.js';
+import { soundEngine } from './audio/soundEngine.ts';
+import { GameHUD } from './components/GameHUD.tsx';
+import { GameOverModal, PromotionModal } from './components/Modals.tsx';
+import { OfflineBanner } from './components/PWAInstallButton.tsx';
+import { TitleOverlay } from './components/TitleOverlay.tsx';
 import {
-  GameOverModal,
-  getCapturedAndMaterial,
-  PromotionModal,
-  resolveGameOverFromChess,
-} from './components/Modals';
-import { TitleOverlay } from './components/TitleOverlay';
-import { OfflineBanner } from './components/PWAInstallButton';
-import { chooseAIMove, getBestHintMove } from './engine/chessAI';
-import { ChessSceneController } from './three/ChessSceneController';
+  BoardGameSession,
+  type MoveExecutionResult,
+  type SerializedSession,
+} from './engine/boardSession.ts';
 import {
-  TIME_CONTROLS,
+  getSavedNickname,
+  OnlineGameClient,
+  type OnlineConnectionStatus,
+} from './net/onlineClient.ts';
+import { ChessSceneController } from './three/ChessSceneController.ts';
+import {
+  GAME_CATALOG,
   type BoardTheme,
   type CameraPreset,
-  type GameConfig,
-  type GameOverState,
+  type OnlineRoomSnapshot,
+  type UnifiedGameConfig,
+  type UnifiedGameOverState,
+  type UnifiedLegalTarget,
+  type UnifiedMoveRecord,
+} from './types/boardGame.ts';
+import {
+  TIME_CONTROLS,
   type GamePhase,
-  type LegalTarget,
-  type MoveRecord,
   type PendingPromotion,
-} from './types/chess';
+} from './types/chess.ts';
 
-const STORAGE_KEY = 'royal_chess_saved_match_v1';
+const STORAGE_KEY = 'royal_board_games_saved_v1';
 
 interface SavedMatch {
-  fen: string;
-  moves: MoveRecord[];
-  config: GameConfig;
+  session: SerializedSession;
+  moves: UnifiedMoveRecord[];
+  config: UnifiedGameConfig;
   humanSide: Color;
   clocks: { w: number; b: number };
+}
+
+function encodeShareState(payload: SerializedSession): string {
+  const json = JSON.stringify(payload);
+  const bytes = new TextEncoder().encode(json);
+  let bin = '';
+  bytes.forEach((b) => {
+    bin += String.fromCharCode(b);
+  });
+  return btoa(bin);
+}
+
+function decodeShareState(encoded: string): SerializedSession | null {
+  try {
+    const bin = atob(encoded);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const json = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(json) as SerializedSession;
+    if (!parsed?.gameId || !GAME_CATALOG[parsed.gameId]) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
 function loadSavedMatch(): SavedMatch | null {
@@ -39,16 +73,17 @@ function loadSavedMatch(): SavedMatch | null {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SavedMatch;
-    if (!parsed?.fen) return null;
-    const test = new Chess(parsed.fen);
-    if (test.isGameOver()) return null;
+    if (!parsed?.session?.gameId || !GAME_CATALOG[parsed.session.gameId]) return null;
+    const testSession = new BoardGameSession(parsed.session.gameId, parsed.session);
+    if (testSession.isGameOver()) return null;
     return parsed;
   } catch {
     return null;
   }
 }
 
-const DEFAULT_CONFIG: GameConfig = {
+const DEFAULT_CONFIG: UnifiedGameConfig = {
+  gameId: 'chess',
   mode: 'ai',
   difficulty: 'intermediate',
   playerSide: 'w',
@@ -59,19 +94,23 @@ const DEFAULT_CONFIG: GameConfig = {
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<ChessSceneController | null>(null);
-  const chessRef = useRef<Chess>(new Chess());
+  const sessionRef = useRef<BoardGameSession>(new BoardGameSession(DEFAULT_CONFIG.gameId));
+  const onlineClientRef = useRef<OnlineGameClient>(new OnlineGameClient());
   const aiTimerRef = useRef<number | null>(null);
   const hintTimerRef = useRef<number | null>(null);
+  const passTimerRef = useRef<number | null>(null);
 
   const [phase, setPhase] = useState<GamePhase>('TITLE');
-  const [config, setConfig] = useState<GameConfig>(DEFAULT_CONFIG);
+  const [config, setConfig] = useState<UnifiedGameConfig>(DEFAULT_CONFIG);
   const [humanSide, setHumanSide] = useState<Color>('w');
   const [turn, setTurn] = useState<Color>('w');
   const [inCheck, setInCheck] = useState(false);
+  const [isChainJump, setIsChainJump] = useState(false);
+  const [passNotice, setPassNotice] = useState<string | null>(null);
   const [isAIThinking, setIsAIThinking] = useState(false);
-  const [moves, setMoves] = useState<MoveRecord[]>([]);
+  const [moves, setMoves] = useState<UnifiedMoveRecord[]>([]);
   const [pendingPromo, setPendingPromo] = useState<PendingPromotion | null>(null);
-  const [gameOver, setGameOver] = useState<GameOverState | null>(null);
+  const [gameOver, setGameOver] = useState<UnifiedGameOverState | null>(null);
 
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('orbit');
   const [muted, setMuted] = useState(false);
@@ -81,7 +120,14 @@ export default function App() {
   const [clocks, setClocks] = useState<{ w: number; b: number }>({ w: 600, b: 600 });
   const [savedMatch, setSavedMatch] = useState<SavedMatch | null>(() => loadSavedMatch());
 
-  // Refs for stable access inside WebGL event callbacks (never recreate scene)
+  // Online Multiplayer State
+  const [playerName, setPlayerName] = useState<string>(() => getSavedNickname() || 'ผู้เล่น');
+  const [onlineSnapshot, setOnlineSnapshot] = useState<OnlineRoomSnapshot | null>(null);
+  const [onlineStatus, setOnlineStatus] = useState<OnlineConnectionStatus>('disconnected');
+  const [onlineBusy, setOnlineBusy] = useState(false);
+  const [onlineError, setOnlineError] = useState<string | null>(null);
+
+  // Refs for stable access inside WebGL / WebSocket callbacks
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
   const configRef = useRef(config);
@@ -90,8 +136,12 @@ export default function App() {
   humanSideRef.current = humanSide;
   const clocksRef = useRef(clocks);
   clocksRef.current = clocks;
+  const movesRef = useRef(moves);
+  movesRef.current = moves;
+  const onlineSnapshotRef = useRef(onlineSnapshot);
+  onlineSnapshotRef.current = onlineSnapshot;
   const selectedSqRef = useRef<Square | null>(null);
-  const legalTargetsRef = useRef<LegalTarget[]>([]);
+  const legalTargetsRef = useRef<UnifiedLegalTarget[]>([]);
   const pendingPromoRef = useRef(pendingPromo);
   pendingPromoRef.current = pendingPromo;
   const isAIThinkingRef = useRef(isAIThinking);
@@ -107,109 +157,271 @@ export default function App() {
       window.clearTimeout(hintTimerRef.current);
       hintTimerRef.current = null;
     }
+    if (passTimerRef.current !== null) {
+      window.clearTimeout(passTimerRef.current);
+      passTimerRef.current = null;
+    }
+  }, []);
+
+  const refreshOthelloLegalMarkers = useCallback(() => {
+    const session = sessionRef.current;
+    if (session.gameId !== 'othello' || phaseRef.current !== 'PLAYING') return;
+    if (configRef.current.mode === 'ai' && session.getTurn() !== humanSideRef.current) {
+      sceneRef.current?.setSelectionAndLegalMoves(null, []);
+      return;
+    }
+    if (configRef.current.mode === 'online') {
+      const snap = onlineSnapshotRef.current;
+      if (!snap || snap.yourRole !== session.getTurn()) {
+        sceneRef.current?.setSelectionAndLegalMoves(null, []);
+        return;
+      }
+    }
+    const placements = session.getOthelloPlacements();
+    sceneRef.current?.setSelectionAndLegalMoves(null, placements);
   }, []);
 
   const clearSelection = useCallback(() => {
     selectedSqRef.current = null;
     legalTargetsRef.current = [];
-    sceneRef.current?.setSelectionAndLegalMoves(null, []);
+    if (sessionRef.current.gameId === 'othello') {
+      refreshOthelloLegalMarkers();
+    } else {
+      sceneRef.current?.setSelectionAndLegalMoves(null, []);
+    }
+  }, [refreshOthelloLegalMarkers]);
+
+  const showPassToast = useCallback((passed: Color) => {
+    const name = passed === 'w' ? 'ฝ่ายขาว' : 'ฝ่ายดำ';
+    setPassNotice(`${name}ไม่มีตาเดิน — ข้ามตาอัตโนมัติ`);
+    if (passTimerRef.current !== null) window.clearTimeout(passTimerRef.current);
+    passTimerRef.current = window.setTimeout(() => {
+      setPassNotice(null);
+    }, 2800);
   }, []);
 
-  const applyMoveInternal = useCallback(
-    (moveInput: { from: Square; to: Square; promotion?: PieceSymbol }) => {
-      const chess = chessRef.current;
-      let executed: Move | null = null;
-      try {
-        executed = chess.move(moveInput);
-      } catch {
-        soundEngine.playIllegal();
-        return false;
+  // Reconcile server-authoritative OnlineRoomSnapshot onto local 3D scene & React state
+  const applyOnlineSnapshot = useCallback(
+    (snapshot: OnlineRoomSnapshot, isInitialJoin: boolean) => {
+      const prevLen = movesRef.current.length;
+      const isNewMove = !isInitialJoin && snapshot.moves.length > prevLen;
+      const isRematchReset =
+        !isInitialJoin && snapshot.moves.length === 0 && prevLen > 0;
+
+      const syncedSession = new BoardGameSession(
+        snapshot.gameId,
+        snapshot.serialized ?? {
+          gameId: snapshot.gameId,
+          board: snapshot.board,
+          turn: snapshot.turn,
+          chainSquare: snapshot.chainSquare,
+        }
+      );
+      sessionRef.current = syncedSession;
+
+      const theme = GAME_CATALOG[snapshot.gameId].defaultTheme;
+      const nextCfg: UnifiedGameConfig = {
+        ...configRef.current,
+        gameId: snapshot.gameId,
+        mode: 'online',
+        timeControl: snapshot.timeControl,
+        boardTheme: isInitialJoin ? theme : configRef.current.boardTheme,
+      };
+      setConfig(nextCfg);
+      configRef.current = nextCfg;
+
+      const roleSide: Color = snapshot.yourRole === 'b' ? 'b' : 'w';
+      setHumanSide(roleSide);
+      humanSideRef.current = roleSide;
+      setOnlineSnapshot(snapshot);
+      onlineSnapshotRef.current = snapshot;
+      setOnlineBusy(false);
+      setOnlineError(null);
+      setMoves(snapshot.moves);
+      movesRef.current = snapshot.moves;
+      setClocks(snapshot.clocks);
+      setTurn(snapshot.turn);
+      setInCheck(snapshot.inCheck);
+      setIsChainJump(Boolean(snapshot.chainSquare));
+      setPendingPromo(null);
+      setGameOver(snapshot.gameOver);
+
+      if (isInitialJoin || isRematchReset) {
+        sceneRef.current?.clearCapturedTray();
+        sceneRef.current?.showHint(null, null);
+        if (isInitialJoin) {
+          sceneRef.current?.setBoardTheme(nextCfg.boardTheme);
+        }
+        const preset: CameraPreset = snapshot.yourRole === 'b' ? 'black' : 'classic';
+        setCameraPreset(preset);
+        sceneRef.current?.setCameraPreset(preset);
+        soundEngine.playSelect();
+
+        const nextUrl = `${window.location.pathname}?room=${encodeURIComponent(snapshot.code)}`;
+        if (window.location.search !== `?room=${encodeURIComponent(snapshot.code)}`) {
+          window.history.replaceState({}, '', nextUrl);
+        }
       }
-      if (!executed) return false;
 
-      // Clear any hint & selection
+      if (isNewMove) {
+        const lastRec = snapshot.moves[snapshot.moves.length - 1];
+        if (lastRec?.isCastle) {
+          soundEngine.playCastle();
+        } else if (lastRec?.flippedCount || snapshot.gameId === 'othello') {
+          soundEngine.playFlip();
+        } else if (lastRec?.captured) {
+          soundEngine.playCapture();
+        } else {
+          soundEngine.playMove();
+        }
+        if (snapshot.gameOver && snapshot.gameOver.winner !== 'draw') {
+          const isWinner = snapshot.yourRole === snapshot.gameOver.winner;
+          soundEngine.playCheckmate(isWinner || snapshot.yourRole === 'spectator');
+          sceneRef.current?.triggerVictoryFireworks();
+        } else if (snapshot.inCheck) {
+          soundEngine.playCheck();
+        }
+      }
+
+      if (snapshot.passedPlayer && isNewMove) {
+        showPassToast(snapshot.passedPlayer);
+      }
+
+      sceneRef.current?.syncBoardGrid(syncedSession.getBoardGrid(), {
+        animateMove: isNewMove,
+        lastMove: snapshot.lastMove,
+        checkSquare: snapshot.checkSquare,
+        totalInitialPieces: snapshot.totalInitialPieces,
+      });
+
+      // Highlight chain jump or Othello legal squares when it is your turn
+      if (!snapshot.gameOver && snapshot.yourRole === snapshot.turn) {
+        if (snapshot.chainSquare) {
+          const targets = syncedSession.getLegalTargets(snapshot.chainSquare);
+          selectedSqRef.current = snapshot.chainSquare;
+          legalTargetsRef.current = targets;
+          sceneRef.current?.setSelectionAndLegalMoves(snapshot.chainSquare, targets);
+        } else if (snapshot.gameId === 'othello') {
+          selectedSqRef.current = null;
+          legalTargetsRef.current = [];
+          sceneRef.current?.setSelectionAndLegalMoves(null, syncedSession.getOthelloPlacements());
+        } else {
+          selectedSqRef.current = null;
+          legalTargetsRef.current = [];
+          sceneRef.current?.setSelectionAndLegalMoves(null, []);
+        }
+      } else {
+        selectedSqRef.current = null;
+        legalTargetsRef.current = [];
+        sceneRef.current?.setSelectionAndLegalMoves(null, []);
+      }
+
+      const nextPhase: GamePhase = snapshot.gameOver ? 'GAME_OVER' : 'PLAYING';
+      setPhase(nextPhase);
+      phaseRef.current = nextPhase;
+    },
+    [showPassToast]
+  );
+
+  // Bind OnlineGameClient callbacks
+  useEffect(() => {
+    const client = onlineClientRef.current;
+    client.setHandlers({
+      onStatusChange: (st) => setOnlineStatus(st),
+      onJoined: (snapshot) => applyOnlineSnapshot(snapshot, true),
+      onState: (snapshot) => applyOnlineSnapshot(snapshot, false),
+      onClock: (nextClocks) => setClocks(nextClocks),
+      onError: (message) => {
+        setOnlineBusy(false);
+        setOnlineError(message);
+        soundEngine.playIllegal();
+      },
+    });
+  }, [applyOnlineSnapshot]);
+
+  const applyExecutionResult = useCallback(
+    (res: MoveExecutionResult): boolean => {
+      if (!res.ok || !res.record || !res.syncOptions) return false;
+      const session = sessionRef.current;
+
       sceneRef.current?.showHint(null, null);
-      clearSelection();
 
-      const isCastle = executed.isKingsideCastle() || executed.isQueensideCastle();
-      const isEnPassant = executed.isEnPassant();
-      const isCapture = Boolean(executed.captured) || isEnPassant;
-      const nowInCheck = chess.inCheck();
-      const nowCheckmate = chess.isCheckmate();
-
-      // Audio feedback
-      if (isCastle) {
+      if (res.soundType === 'castle') {
         soundEngine.playCastle();
-      } else if (isCapture) {
+      } else if (res.soundType === 'capture') {
         soundEngine.playCapture();
+      } else if (res.soundType === 'flip') {
+        soundEngine.playFlip();
       } else {
         soundEngine.playMove();
       }
 
-      if (nowCheckmate) {
+      if (res.gameOver && res.gameOver.winner !== 'draw') {
         const winnerIsHuman =
-          configRef.current.mode === 'local' || executed.color === humanSideRef.current;
+          configRef.current.mode === 'local' || res.gameOver.winner === humanSideRef.current;
         soundEngine.playCheckmate(winnerIsHuman);
-      } else if (nowInCheck) {
+        sceneRef.current?.triggerVictoryFireworks();
+      } else if (res.record.isCheck) {
         soundEngine.playCheck();
       }
 
-      // Sync 3D board with animated arc & particle FX
-      sceneRef.current?.syncBoard(chess, {
-        animateMove: true,
-        lastMove: {
-          from: executed.from,
-          to: executed.to,
-          isCapture,
-          isCastle,
-        },
-      });
+      sceneRef.current?.syncBoardGrid(session.getBoardGrid(), res.syncOptions);
 
-      // Add classical increment to player who just moved
       const tc = TIME_CONTROLS[configRef.current.timeControl];
-      if (tc.initialSeconds > 0 && tc.incrementSeconds > 0) {
-        const movedColor = executed.color;
+      if (tc.initialSeconds > 0 && tc.incrementSeconds > 0 && !res.chainContinues) {
+        const movedColor = res.record.color;
         setClocks((prev) => ({
           ...prev,
           [movedColor]: prev[movedColor] + tc.incrementSeconds,
         }));
       }
 
-      const record: MoveRecord = {
-        moveNumber: chess.moveNumber(),
-        san: executed.san,
-        from: executed.from,
-        to: executed.to,
-        color: executed.color,
-        piece: executed.piece,
-        captured: executed.captured,
-        promotion: executed.promotion,
-        isCheck: nowInCheck,
-        isCheckmate: nowCheckmate,
-        isCastle,
-        isEnPassant,
-      };
+      if (res.passedPlayer) {
+        showPassToast(res.passedPlayer);
+      }
+
+      const nextTurn = session.getTurn();
+      const nowCheck = session.isInCheck();
+      const chainSq = session.getChainSquare();
+
+      setTurn(nextTurn);
+      setInCheck(nowCheck);
+      setIsChainJump(Boolean(chainSq));
+
+      if (chainSq && (configRef.current.mode === 'local' || nextTurn === humanSideRef.current)) {
+        const nextJumps = session.getLegalTargets(chainSq);
+        selectedSqRef.current = chainSq;
+        legalTargetsRef.current = nextJumps;
+        sceneRef.current?.setSelectionAndLegalMoves(chainSq, nextJumps);
+      } else {
+        selectedSqRef.current = null;
+        legalTargetsRef.current = [];
+        if (session.gameId === 'othello') {
+          if (
+            !res.gameOver &&
+            (configRef.current.mode === 'local' || nextTurn === humanSideRef.current)
+          ) {
+            sceneRef.current?.setSelectionAndLegalMoves(null, session.getOthelloPlacements());
+          } else {
+            sceneRef.current?.setSelectionAndLegalMoves(null, []);
+          }
+        } else {
+          sceneRef.current?.setSelectionAndLegalMoves(null, []);
+        }
+      }
 
       setMoves((prev) => {
-        const nextMoves = [...prev, record];
-        const result = resolveGameOverFromChess(
-          nowCheckmate,
-          chess.isStalemate(),
-          chess.isThreefoldRepetition(),
-          chess.isInsufficientMaterial(),
-          chess.isDraw(),
-          chess.turn(),
-          nextMoves.length
-        );
-        if (result) {
-          setGameOver(result);
+        const nextMoves = [...prev, res.record!];
+        if (res.gameOver) {
+          setGameOver(res.gameOver);
           setPhase('GAME_OVER');
+          phaseRef.current = 'GAME_OVER';
           localStorage.removeItem(STORAGE_KEY);
           setSavedMatch(null);
         } else {
           try {
             const payload: SavedMatch = {
-              fen: chess.fen(),
+              session: session.serialize(),
               moves: nextMoves,
               config: configRef.current,
               humanSide: humanSideRef.current,
@@ -218,28 +430,29 @@ export default function App() {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
             setSavedMatch(payload);
           } catch {
-            // Ignore quota errors
+            // Ignore storage quota errors
           }
         }
         return nextMoves;
       });
 
-      setTurn(chess.turn());
-      setInCheck(nowInCheck);
-
       return true;
     },
-    [clearSelection]
+    [showPassToast]
   );
 
   const scheduleAITurnIfNeeded = useCallback(() => {
-    const chess = chessRef.current;
-    if (chess.isGameOver()) return;
+    const session = sessionRef.current;
+    if (session.isGameOver()) return;
     if (configRef.current.mode !== 'ai') return;
-    if (chess.turn() === humanSideRef.current) return;
+    if (session.getTurn() === humanSideRef.current) return;
 
     setIsAIThinking(true);
-    const delay = configRef.current.difficulty === 'beginner' ? 380 : 480;
+    const delay = session.getChainSquare()
+      ? 320
+      : configRef.current.difficulty === 'beginner'
+        ? 380
+        : 480;
 
     aiTimerRef.current = window.setTimeout(() => {
       aiTimerRef.current = null;
@@ -247,17 +460,21 @@ export default function App() {
         setIsAIThinking(false);
         return;
       }
-      const aiMove = chooseAIMove(chess.fen(), configRef.current.difficulty);
+      const aiMove = session.chooseAIMove(configRef.current.difficulty);
       setIsAIThinking(false);
       if (aiMove) {
-        applyMoveInternal({
-          from: aiMove.from,
-          to: aiMove.to,
-          promotion: aiMove.promotion,
-        });
+        const res = session.tryMove(aiMove);
+        applyExecutionResult(res);
+        if (
+          !res.gameOver &&
+          phaseRef.current === 'PLAYING' &&
+          session.getTurn() !== humanSideRef.current
+        ) {
+          scheduleAITurnIfNeeded();
+        }
       }
     }, delay);
-  }, [applyMoveInternal]);
+  }, [applyExecutionResult]);
 
   const handleSquareClick = useCallback(
     (sq: Square) => {
@@ -265,52 +482,105 @@ export default function App() {
       if (pendingPromoRef.current) return;
       if (isAIThinkingRef.current) return;
 
-      const chess = chessRef.current;
-      if (chess.isGameOver()) return;
+      const session = sessionRef.current;
+      if (session.isGameOver()) return;
 
-      const currentTurn = chess.turn();
-      if (configRef.current.mode === 'ai' && currentTurn !== humanSideRef.current) {
+      const currentTurn = session.getTurn();
+      const activeMode = configRef.current.mode;
+
+      if (activeMode === 'ai' && currentTurn !== humanSideRef.current) {
         return;
       }
 
-      // Check if clicking a legal move destination
+      if (activeMode === 'online') {
+        const snap = onlineSnapshotRef.current;
+        if (!snap || snap.yourRole !== currentTurn) {
+          soundEngine.playIllegal();
+          return;
+        }
+      }
+
+      // Othello: direct placement on legal square
+      if (session.gameId === 'othello') {
+        if (activeMode === 'online') {
+          const legal = session.getOthelloPlacements().some((t) => t.to === sq);
+          if (!legal) {
+            soundEngine.playIllegal();
+            return;
+          }
+          onlineClientRef.current.sendMove({ to: sq });
+          return;
+        }
+        const res = session.tryMove({ to: sq });
+        if (!res.ok) {
+          soundEngine.playIllegal();
+          return;
+        }
+        applyExecutionResult(res);
+        if (!res.gameOver) {
+          scheduleAITurnIfNeeded();
+        }
+        return;
+      }
+
+      // Checkers / Mak Hot multi-jump lock
+      const chainSq = session.getChainSquare();
+      if (chainSq) {
+        const target = legalTargetsRef.current.find((t) => t.to === sq);
+        if (target) {
+          if (activeMode === 'online') {
+            onlineClientRef.current.sendMove({ from: chainSq, to: sq });
+            return;
+          }
+          const res = session.tryMove({ from: chainSq, to: sq });
+          if (res.ok && !res.gameOver && !res.chainContinues) {
+            applyExecutionResult(res);
+            scheduleAITurnIfNeeded();
+          } else {
+            applyExecutionResult(res);
+          }
+        } else {
+          soundEngine.playIllegal();
+        }
+        return;
+      }
+
+      // Standard 2-click move execution
       const selectedSq = selectedSqRef.current;
       if (selectedSq) {
         const target = legalTargetsRef.current.find((t) => t.to === sq);
         if (target) {
-          if (target.isPromotion) {
-            setPendingPromo({ from: selectedSq, to: sq, color: currentTurn });
+          if (activeMode === 'online') {
+            if (target.isPromotion) {
+              setPendingPromo({ from: selectedSq, to: sq, color: currentTurn });
+              return;
+            }
+            onlineClientRef.current.sendMove({ from: selectedSq, to: sq });
             return;
           }
-          const ok = applyMoveInternal({ from: selectedSq, to: sq });
-          if (ok) {
-            scheduleAITurnIfNeeded();
+          const res = session.tryMove({ from: selectedSq, to: sq });
+          if (res.needsPromotion) {
+            setPendingPromo(res.needsPromotion);
+            return;
+          }
+          if (res.ok) {
+            applyExecutionResult(res);
+            if (!res.gameOver && !res.chainContinues) {
+              scheduleAITurnIfNeeded();
+            }
           }
           return;
         }
       }
 
-      // Otherwise check if clicking own piece
-      const piece = chess.get(sq);
+      // Select own piece
+      const piece = session.getPieceAt(sq);
       if (piece && piece.color === currentTurn) {
         if (selectedSq === sq) {
           clearSelection();
           return;
         }
-        const verboseMoves = chess.moves({ square: sq, verbose: true });
-        const targets: LegalTarget[] = [];
-        const seen = new Set<Square>();
-        for (const m of verboseMoves) {
-          if (seen.has(m.to)) continue;
-          seen.add(m.to);
-          targets.push({
-            to: m.to,
-            isCapture: Boolean(m.captured) || m.isEnPassant(),
-            isCastle: m.isKingsideCastle() || m.isQueensideCastle(),
-            isEnPassant: m.isEnPassant(),
-            isPromotion: Boolean(m.promotion),
-          });
-        }
+        const targets = session.getLegalTargets(sq);
         selectedSqRef.current = sq;
         legalTargetsRef.current = targets;
         sceneRef.current?.setSelectionAndLegalMoves(sq, targets);
@@ -319,7 +589,7 @@ export default function App() {
         clearSelection();
       }
     },
-    [applyMoveInternal, clearSelection, scheduleAITurnIfNeeded]
+    [applyExecutionResult, clearSelection, scheduleAITurnIfNeeded]
   );
 
   onSquareClickRef.current = handleSquareClick;
@@ -339,55 +609,102 @@ export default function App() {
     );
     sceneRef.current = controller;
 
-    // Check if opened via shared board link (?fen=...)
     const params = new URLSearchParams(window.location.search);
+    const roomParam = params.get('room');
+    const sharedState = params.get('state');
     const sharedFen = params.get('fen');
-    if (sharedFen) {
-      try {
-        const loaded = new Chess(sharedFen);
-        chessRef.current = loaded;
-        controller.syncBoard(loaded);
-        setTurn(loaded.turn());
-        setInCheck(loaded.inCheck());
-        setConfig((prev) => ({ ...prev, mode: 'local', timeControl: 'untimed' }));
-        setCameraPreset(loaded.turn() === 'b' ? 'black' : 'classic');
-        controller.setCameraPreset(loaded.turn() === 'b' ? 'black' : 'classic');
-        setPhase('PLAYING');
-      } catch {
-        controller.syncBoard(chessRef.current);
+
+    if (roomParam) {
+      controller.syncBoardGrid(sessionRef.current.getBoardGrid(), {
+        totalInitialPieces: sessionRef.current.getTotalInitialPieces(),
+      });
+      controller.setCameraPreset('orbit');
+      setConfig((prev) => ({ ...prev, mode: 'online' }));
+      setOnlineBusy(true);
+      onlineClientRef.current
+        .joinRoom(roomParam, getSavedNickname() || 'ผู้เล่น')
+        .catch((err) => {
+          setOnlineBusy(false);
+          setOnlineError(err instanceof Error ? err.message : 'ไม่สามารถเข้าร่วมห้องได้');
+        });
+    } else {
+      let restored: SerializedSession | null = null;
+      if (sharedState) {
+        restored = decodeShareState(sharedState);
+      } else if (sharedFen) {
+        restored = { gameId: 'chess', fen: sharedFen, turn: 'w' };
+      }
+
+      if (restored) {
+        try {
+          const loaded = new BoardGameSession(restored.gameId, restored);
+          sessionRef.current = loaded;
+          const theme = GAME_CATALOG[restored.gameId].defaultTheme;
+          setConfig((prev) => ({
+            ...prev,
+            gameId: restored!.gameId,
+            mode: 'local',
+            timeControl: 'untimed',
+            boardTheme: theme,
+          }));
+          controller.setBoardTheme(theme);
+          controller.syncBoardGrid(loaded.getBoardGrid(), {
+            checkSquare: loaded.getCheckSquare(),
+            totalInitialPieces: loaded.getTotalInitialPieces(),
+          });
+          setTurn(loaded.getTurn());
+          setInCheck(loaded.isInCheck());
+          const preset: CameraPreset = loaded.getTurn() === 'b' ? 'black' : 'classic';
+          setCameraPreset(preset);
+          controller.setCameraPreset(preset);
+          setPhase('PLAYING');
+          phaseRef.current = 'PLAYING';
+          if (loaded.gameId === 'othello') {
+            controller.setSelectionAndLegalMoves(null, loaded.getOthelloPlacements());
+          }
+        } catch {
+          controller.syncBoardGrid(sessionRef.current.getBoardGrid(), {
+            totalInitialPieces: sessionRef.current.getTotalInitialPieces(),
+          });
+          controller.setCameraPreset('orbit');
+        }
+      } else {
+        controller.syncBoardGrid(sessionRef.current.getBoardGrid(), {
+          totalInitialPieces: sessionRef.current.getTotalInitialPieces(),
+        });
         controller.setCameraPreset('orbit');
       }
-    } else {
-      controller.syncBoard(chessRef.current);
-      controller.setCameraPreset('orbit');
     }
 
     return () => {
       clearTimers();
+      onlineClientRef.current.leaveRoom();
       controller.dispose();
       sceneRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Keyboard shortcuts (H to collapse dock, Escape to deselect)
+  // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (phaseRef.current !== 'PLAYING') return;
       if (e.key === 'h' || e.key === 'H') {
         setDockCollapsed((prev) => !prev);
       } else if (e.key === 'Escape') {
-        clearSelection();
+        if (!sessionRef.current.getChainSquare()) {
+          clearSelection();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [clearSelection]);
 
-  // Chess clock countdown
+  // Local Clock countdown (Online mode clock is driven authoritatively by server)
   const isTimed = TIME_CONTROLS[config.timeControl].initialSeconds > 0;
   useEffect(() => {
-    if (phase !== 'PLAYING' || !isTimed || pendingPromo) return;
+    if (config.mode === 'online' || phase !== 'PLAYING' || !isTimed || pendingPromo) return;
 
     const interval = window.setInterval(() => {
       setClocks((prev) => {
@@ -402,9 +719,10 @@ export default function App() {
             winner,
             reasonTitle: 'หมดเวลา (Flag Fall)',
             reasonDetail: `${flaggedName} ใช้เวลาหมดก่อนจบกระดาน`,
-            totalMoves: chessRef.current.history().length,
+            totalMoves: moves.length,
           });
           setPhase('GAME_OVER');
+          phaseRef.current = 'GAME_OVER';
           return { ...prev, [turn]: 0 };
         }
         return { ...prev, [turn]: nextVal };
@@ -412,12 +730,14 @@ export default function App() {
     }, 1000);
 
     return () => window.clearInterval(interval);
-  }, [phase, isTimed, turn, pendingPromo]);
+  }, [config.mode, phase, isTimed, turn, pendingPromo, moves.length]);
 
   const startNewGame = useCallback(
-    (overrideConfig?: GameConfig) => {
+    (overrideConfig?: UnifiedGameConfig) => {
       clearTimers();
       const activeCfg = overrideConfig ?? configRef.current;
+      if (activeCfg.mode === 'online') return;
+
       const chosenSide: Color =
         activeCfg.mode === 'local'
           ? 'w'
@@ -427,17 +747,22 @@ export default function App() {
               : 'b'
             : activeCfg.playerSide;
 
-      const freshChess = new Chess();
-      chessRef.current = freshChess;
+      const freshSession = new BoardGameSession(activeCfg.gameId);
+      sessionRef.current = freshSession;
+
+      const firstTurn = freshSession.getTurn();
       humanSideRef.current = chosenSide;
       setHumanSide(chosenSide);
-      setTurn('w');
+      setTurn(firstTurn);
       setInCheck(false);
+      setIsChainJump(false);
+      setPassNotice(null);
       setIsAIThinking(false);
       setMoves([]);
       setPendingPromo(null);
       setGameOver(null);
-      clearSelection();
+      selectedSqRef.current = null;
+      legalTargetsRef.current = [];
       localStorage.removeItem(STORAGE_KEY);
       setSavedMatch(null);
       if (window.location.search) {
@@ -450,7 +775,9 @@ export default function App() {
       sceneRef.current?.clearCapturedTray();
       sceneRef.current?.showHint(null, null);
       sceneRef.current?.setBoardTheme(activeCfg.boardTheme);
-      sceneRef.current?.syncBoard(freshChess);
+      sceneRef.current?.syncBoardGrid(freshSession.getBoardGrid(), {
+        totalInitialPieces: freshSession.getTotalInitialPieces(),
+      });
 
       const startPreset: CameraPreset =
         activeCfg.mode === 'ai' && chosenSide === 'b' ? 'black' : 'classic';
@@ -461,30 +788,70 @@ export default function App() {
       phaseRef.current = 'PLAYING';
       soundEngine.playSelect();
 
-      // If human plays Black vs AI, AI plays White's opening move
-      if (activeCfg.mode === 'ai' && chosenSide === 'b') {
+      if (
+        freshSession.gameId === 'othello' &&
+        (activeCfg.mode === 'local' || firstTurn === chosenSide)
+      ) {
+        sceneRef.current?.setSelectionAndLegalMoves(null, freshSession.getOthelloPlacements());
+      } else {
+        sceneRef.current?.setSelectionAndLegalMoves(null, []);
+      }
+
+      if (activeCfg.mode === 'ai' && firstTurn !== chosenSide) {
         scheduleAITurnIfNeeded();
       }
     },
-    [clearSelection, clearTimers, scheduleAITurnIfNeeded]
+    [clearTimers, scheduleAITurnIfNeeded]
+  );
+
+  const handleCreateOnlineRoom = useCallback(async () => {
+    setOnlineBusy(true);
+    setOnlineError(null);
+    try {
+      await onlineClientRef.current.createRoom({
+        gameId: configRef.current.gameId,
+        timeControl: configRef.current.timeControl,
+        name: playerName,
+        preferredSide: configRef.current.playerSide,
+        isPublic: true,
+      });
+    } catch (err) {
+      setOnlineBusy(false);
+      setOnlineError(err instanceof Error ? err.message : 'ไม่สามารถสร้างห้องได้');
+    }
+  }, [playerName]);
+
+  const handleJoinOnlineRoom = useCallback(
+    async (code: string) => {
+      setOnlineBusy(true);
+      setOnlineError(null);
+      try {
+        await onlineClientRef.current.joinRoom(code, playerName);
+      } catch (err) {
+        setOnlineBusy(false);
+        setOnlineError(err instanceof Error ? err.message : 'ไม่สามารถเข้าร่วมห้องได้');
+      }
+    },
+    [playerName]
   );
 
   const resumeSavedGame = useCallback(() => {
     const saved = loadSavedMatch();
     if (!saved) return;
     clearTimers();
-    clearSelection();
 
-    const loaded = new Chess(saved.fen);
-    chessRef.current = loaded;
+    const loaded = new BoardGameSession(saved.session.gameId, saved.session);
+    sessionRef.current = loaded;
     setConfig(saved.config);
     configRef.current = saved.config;
     setHumanSide(saved.humanSide);
     humanSideRef.current = saved.humanSide;
     setMoves(saved.moves);
     setClocks(saved.clocks);
-    setTurn(loaded.turn());
-    setInCheck(loaded.inCheck());
+    setTurn(loaded.getTurn());
+    setInCheck(loaded.isInCheck());
+    setIsChainJump(Boolean(loaded.getChainSquare()));
+    setPassNotice(null);
     setPendingPromo(null);
     setGameOver(null);
 
@@ -492,9 +859,13 @@ export default function App() {
     sceneRef.current?.showHint(null, null);
     sceneRef.current?.setBoardTheme(saved.config.boardTheme);
     const last = saved.moves[saved.moves.length - 1];
-    sceneRef.current?.syncBoard(loaded, {
+    sceneRef.current?.syncBoardGrid(loaded.getBoardGrid(), {
       animateMove: false,
-      lastMove: last ? { from: last.from, to: last.to } : undefined,
+      lastMove: last
+        ? { from: last.from, to: last.to, isPlacement: loaded.gameId === 'othello' }
+        : undefined,
+      checkSquare: loaded.getCheckSquare(),
+      totalInitialPieces: loaded.getTotalInitialPieces(),
     });
 
     const preset: CameraPreset =
@@ -505,76 +876,80 @@ export default function App() {
     phaseRef.current = 'PLAYING';
     soundEngine.playSelect();
 
-    if (saved.config.mode === 'ai' && loaded.turn() !== saved.humanSide) {
+    const chainSq = loaded.getChainSquare();
+    if (chainSq) {
+      const nextJumps = loaded.getLegalTargets(chainSq);
+      selectedSqRef.current = chainSq;
+      legalTargetsRef.current = nextJumps;
+      sceneRef.current?.setSelectionAndLegalMoves(chainSq, nextJumps);
+    } else if (loaded.gameId === 'othello') {
+      refreshOthelloLegalMarkers();
+    } else {
+      sceneRef.current?.setSelectionAndLegalMoves(null, []);
+    }
+
+    if (saved.config.mode === 'ai' && loaded.getTurn() !== saved.humanSide) {
       scheduleAITurnIfNeeded();
     }
-  }, [clearSelection, clearTimers, scheduleAITurnIfNeeded]);
+  }, [clearTimers, refreshOthelloLegalMarkers, scheduleAITurnIfNeeded]);
 
-  const copyShareUrl = useCallback((includeBoardFen: boolean) => {
+  const copyShareUrl = useCallback((includeBoardState: boolean) => {
     const base = `${window.location.origin}${window.location.pathname}`;
-    const url = includeBoardFen
-      ? `${base}?fen=${encodeURIComponent(chessRef.current.fen())}`
-      : base;
+    let url = base;
+
+    if (includeBoardState && configRef.current.mode === 'online' && onlineSnapshotRef.current) {
+      url = `${base}?room=${encodeURIComponent(onlineSnapshotRef.current.code)}`;
+    } else if (includeBoardState) {
+      const serialized = sessionRef.current.serialize();
+      url =
+        serialized.gameId === 'chess' && serialized.fen
+          ? `${base}?fen=${encodeURIComponent(serialized.fen)}`
+          : `${base}?state=${encodeURIComponent(encodeShareState(serialized))}`;
+    }
+
     if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(url).catch(() => {
-        const el = document.createElement('textarea');
-        el.value = url;
-        el.style.position = 'fixed';
-        el.style.opacity = '0';
-        document.body.appendChild(el);
-        el.select();
-        document.execCommand('copy');
-        document.body.removeChild(el);
-      });
-    } else {
-      const el = document.createElement('textarea');
-      el.value = url;
-      el.style.position = 'fixed';
-      el.style.opacity = '0';
-      document.body.appendChild(el);
-      el.select();
-      document.execCommand('copy');
-      document.body.removeChild(el);
+      navigator.clipboard.writeText(url).catch(() => {});
     }
   }, []);
 
-  const handlePromotionSelect = (piece: Exclude<PieceSymbol, 'p' | 'k'>) => {
+  const handlePromotionSelect = (piece: Exclude<PieceSymbol, 'p'>) => {
     if (!pendingPromo) return;
     const { from, to } = pendingPromo;
     setPendingPromo(null);
-    const ok = applyMoveInternal({ from, to, promotion: piece });
-    if (ok) {
-      scheduleAITurnIfNeeded();
+    if (configRef.current.mode === 'online') {
+      onlineClientRef.current.sendMove({ from, to, promotion: piece });
+      return;
+    }
+    const res = sessionRef.current.tryMove({ from, to, promotion: piece });
+    if (res.ok) {
+      applyExecutionResult(res);
+      if (!res.gameOver) {
+        scheduleAITurnIfNeeded();
+      }
     }
   };
 
   const handleUndo = () => {
+    if (config.mode === 'online') return;
     if (phase !== 'PLAYING' || isAIThinking) return;
-    const chess = chessRef.current;
-    if (chess.history().length === 0) return;
+    const session = sessionRef.current;
+    if (!session.canUndo()) return;
 
     clearTimers();
-    clearSelection();
     sceneRef.current?.showHint(null, null);
 
-    let pliesToUndo = 1;
-    if (config.mode === 'ai' && chess.turn() === humanSide && chess.history().length >= 2) {
-      pliesToUndo = 2;
-    }
-
-    for (let i = 0; i < pliesToUndo; i++) {
-      chess.undo();
-    }
+    const undonePlies = session.undo(humanSide, config.mode === 'ai');
+    if (undonePlies <= 0) return;
 
     setMoves((prev) => {
-      const next = prev.slice(0, Math.max(0, prev.length - pliesToUndo));
+      const next = prev.slice(0, Math.max(0, prev.length - undonePlies));
       try {
         if (next.length === 0) {
           localStorage.removeItem(STORAGE_KEY);
           setSavedMatch(null);
         } else {
           const payload: SavedMatch = {
-            fen: chess.fen(),
+            session: session.serialize(),
             moves: next,
             config: configRef.current,
             humanSide: humanSideRef.current,
@@ -586,26 +961,34 @@ export default function App() {
       } catch {
         // Ignore storage errors
       }
+
+      const prevLast = next[next.length - 1];
+      sceneRef.current?.clearCapturedTray();
+      sceneRef.current?.syncBoardGrid(session.getBoardGrid(), {
+        animateMove: false,
+        lastMove: prevLast
+          ? { from: prevLast.from, to: prevLast.to, isPlacement: session.gameId === 'othello' }
+          : undefined,
+        checkSquare: session.getCheckSquare(),
+        totalInitialPieces: session.getTotalInitialPieces(),
+      });
       return next;
     });
-    setTurn(chess.turn());
-    setInCheck(chess.inCheck());
 
-    const history = chess.history({ verbose: true });
-    const prevLast = history[history.length - 1];
-    sceneRef.current?.clearCapturedTray();
-    sceneRef.current?.syncBoard(chess, {
-      animateMove: false,
-      lastMove: prevLast ? { from: prevLast.from, to: prevLast.to } : undefined,
-    });
+    setTurn(session.getTurn());
+    setInCheck(session.isInCheck());
+    setIsChainJump(Boolean(session.getChainSquare()));
+    setPassNotice(null);
+    clearSelection();
     soundEngine.playSelect();
   };
 
   const handleHint = () => {
+    if (config.mode === 'online') return;
     if (phase !== 'PLAYING' || isAIThinking) return;
-    const best = getBestHintMove(chessRef.current.fen());
-    if (!best) return;
-    sceneRef.current?.showHint(best.from, best.to);
+    const hint = sessionRef.current.getHintMove();
+    if (!hint) return;
+    sceneRef.current?.showHint(hint.from, hint.to);
     soundEngine.playSelect();
     if (hintTimerRef.current !== null) window.clearTimeout(hintTimerRef.current);
     hintTimerRef.current = window.setTimeout(() => {
@@ -615,6 +998,10 @@ export default function App() {
 
   const handleResign = () => {
     if (phase !== 'PLAYING') return;
+    if (config.mode === 'online') {
+      onlineClientRef.current.resign();
+      return;
+    }
     clearTimers();
     clearSelection();
     const loser = config.mode === 'ai' ? humanSide : turn;
@@ -629,28 +1016,61 @@ export default function App() {
       totalMoves: moves.length,
     });
     setPhase('GAME_OVER');
+    phaseRef.current = 'GAME_OVER';
   };
 
   const handleBackToMenu = () => {
     clearTimers();
-    clearSelection();
-    const fresh = new Chess();
-    chessRef.current = fresh;
+    if (configRef.current.mode === 'online') {
+      onlineClientRef.current.leaveRoom();
+      setOnlineSnapshot(null);
+      onlineSnapshotRef.current = null;
+      setOnlineBusy(false);
+      setOnlineError(null);
+      if (window.location.search) {
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+    }
+
+    const fresh = new BoardGameSession(config.gameId);
+    sessionRef.current = fresh;
+    selectedSqRef.current = null;
+    legalTargetsRef.current = [];
     sceneRef.current?.clearCapturedTray();
     sceneRef.current?.showHint(null, null);
-    sceneRef.current?.syncBoard(fresh);
+    sceneRef.current?.setSelectionAndLegalMoves(null, []);
+    sceneRef.current?.syncBoardGrid(fresh.getBoardGrid(), {
+      totalInitialPieces: fresh.getTotalInitialPieces(),
+    });
     setCameraPreset('orbit');
     sceneRef.current?.setCameraPreset('orbit');
     setGameOver(null);
     setPendingPromo(null);
+    setIsChainJump(false);
+    setPassNotice(null);
     setIsAIThinking(false);
     setPhase('TITLE');
+    phaseRef.current = 'TITLE';
   };
 
-  const handleChangeConfig = (next: GameConfig) => {
+  const handleChangeConfig = (next: UnifiedGameConfig) => {
+    const gameChanged = next.gameId !== config.gameId;
     setConfig(next);
+    configRef.current = next;
+    setOnlineError(null);
+
     if (next.boardTheme !== config.boardTheme) {
       sceneRef.current?.setBoardTheme(next.boardTheme);
+    }
+
+    if (gameChanged && phaseRef.current === 'TITLE') {
+      const preview = new BoardGameSession(next.gameId);
+      sessionRef.current = preview;
+      sceneRef.current?.clearCapturedTray();
+      sceneRef.current?.setSelectionAndLegalMoves(null, []);
+      sceneRef.current?.syncBoardGrid(preview.getBoardGrid(), {
+        totalInitialPieces: preview.getTotalInitialPieces(),
+      });
     }
   };
 
@@ -670,10 +1090,15 @@ export default function App() {
     soundEngine.setMuted(next);
   };
 
-  const { capturedByWhite, capturedByBlack, materialDiff } = useMemo(
-    () => getCapturedAndMaterial(moves),
-    [moves]
+  const scoreSummary = useMemo(
+    () => sessionRef.current.getScoreSummary(moves),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [moves, config.gameId, onlineSnapshot]
   );
+
+  const savedGameName = savedMatch
+    ? GAME_CATALOG[savedMatch.config.gameId]?.nameTh
+    : undefined;
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0b0d11]">
@@ -685,7 +1110,7 @@ export default function App() {
           <div className="max-w-md rounded-2xl bg-[#141821] border border-white/15 p-6">
             <h2 className="text-lg font-bold text-[#f6f1e6]">การแสดงผล 3 มิติถูกระงับชั่วคราว</h2>
             <p className="text-xs text-[#b5aea0] mt-2">
-              กรุณารีเฟรชหน้าเว็บเพื่อกู้คืนบริบท WebGL สำหรับกระดานหมากรุก
+              กรุณารีเฟรชหน้าเว็บเพื่อกู้คืนบริบท WebGL สำหรับกระดานเกม
             </p>
           </div>
         </div>
@@ -697,32 +1122,45 @@ export default function App() {
         <TitleOverlay
           config={config}
           hasSavedMatch={Boolean(savedMatch)}
+          savedGameName={savedGameName}
           savedMovesCount={savedMatch?.moves.length ?? 0}
+          playerName={playerName}
+          onlineBusy={onlineBusy}
+          onlineError={onlineError}
+          onChangePlayerName={setPlayerName}
           onChangeConfig={handleChangeConfig}
           onStartGame={() => startNewGame()}
           onResumeGame={resumeSavedGame}
+          onCreateOnlineRoom={handleCreateOnlineRoom}
+          onJoinOnlineRoom={handleJoinOnlineRoom}
           onCopyAppLink={() => copyShareUrl(false)}
         />
       )}
 
       {phase !== 'TITLE' && (
         <GameHUD
+          gameId={config.gameId}
           turn={turn}
           inCheck={inCheck}
+          isChainJump={isChainJump}
+          passNotice={passNotice}
           isAIThinking={isAIThinking}
           mode={config.mode}
           humanSide={humanSide}
           clocks={clocks}
           isTimed={isTimed}
-          capturedByWhite={capturedByWhite}
-          capturedByBlack={capturedByBlack}
-          materialDiff={materialDiff}
+          capturedByWhite={scoreSummary.capturedByWhite}
+          capturedByBlack={scoreSummary.capturedByBlack}
+          materialDiff={scoreSummary.materialDiff}
+          pieceCounts={scoreSummary.counts}
           moves={moves}
           canUndo={moves.length > 0 && phase === 'PLAYING'}
           cameraPreset={cameraPreset}
           boardTheme={config.boardTheme}
           muted={muted}
           dockCollapsed={dockCollapsed}
+          onlineSnapshot={onlineSnapshot}
+          onlineStatus={onlineStatus}
           onToggleDock={() => setDockCollapsed((p) => !p)}
           onCameraPreset={handleCameraPreset}
           onBoardTheme={handleBoardTheme}
@@ -736,13 +1174,21 @@ export default function App() {
       )}
 
       {pendingPromo && (
-        <PromotionModal pending={pendingPromo} onSelect={handlePromotionSelect} />
+        <PromotionModal
+          pending={pendingPromo}
+          allowKing={config.gameId === 'antichess'}
+          onSelect={handlePromotionSelect}
+        />
       )}
 
       {phase === 'GAME_OVER' && gameOver && (
         <GameOverModal
           result={gameOver}
+          isOnline={config.mode === 'online'}
+          yourRole={onlineSnapshot?.yourRole}
+          rematchVotes={onlineSnapshot?.rematchVotes}
           onPlayAgain={() => startNewGame()}
+          onRequestRematch={() => onlineClientRef.current.requestRematch()}
           onBackToMenu={handleBackToMenu}
         />
       )}

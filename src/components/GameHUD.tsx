@@ -13,35 +13,48 @@ import {
   Volume2,
   VolumeX,
   X,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
-import type { Color, PieceSymbol } from 'chess.js';
-import type {
-  BoardTheme,
-  CameraPreset,
-  GameMode,
-  MoveRecord,
-} from '../types/chess';
-import { BOARD_THEMES } from '../types/chess';
-import { ChessPieceIcon } from './ChessPieceIcon';
-import { PWAInstallButton } from './PWAInstallButton';
+import type { Color } from 'chess.js';
+import {
+  GAME_CATALOG,
+  type BoardTheme,
+  type CameraPreset,
+  type ExtendedGameMode,
+  type GameId,
+  type OnlineRoomSnapshot,
+  type UnifiedMoveRecord,
+  type UnifiedPieceCode,
+} from '../types/boardGame.ts';
+import { BOARD_THEMES } from '../types/chess.ts';
+import type { OnlineConnectionStatus } from '../net/onlineClient.ts';
+import { ChessPieceIcon } from './ChessPieceIcon.tsx';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 interface GameHUDProps {
+  gameId: GameId;
   turn: Color;
   inCheck: boolean;
+  isChainJump: boolean;
+  passNotice: string | null;
   isAIThinking: boolean;
-  mode: GameMode;
+  mode: ExtendedGameMode;
   humanSide: Color;
   clocks: { w: number; b: number };
   isTimed: boolean;
-  capturedByWhite: PieceSymbol[];
-  capturedByBlack: PieceSymbol[];
-  materialDiff: number; // positive = white ahead
-  moves: MoveRecord[];
+  capturedByWhite: UnifiedPieceCode[];
+  capturedByBlack: UnifiedPieceCode[];
+  materialDiff: number;
+  pieceCounts: { w: number; b: number };
+  moves: UnifiedMoveRecord[];
   canUndo: boolean;
   cameraPreset: CameraPreset;
   boardTheme: BoardTheme;
   muted: boolean;
   dockCollapsed: boolean;
+  onlineSnapshot?: OnlineRoomSnapshot | null;
+  onlineStatus?: OnlineConnectionStatus;
   onToggleDock: () => void;
   onCameraPreset: (preset: CameraPreset) => void;
   onBoardTheme: (theme: BoardTheme) => void;
@@ -61,8 +74,11 @@ function formatClock(totalSeconds: number): string {
 }
 
 export function GameHUD({
+  gameId,
   turn,
   inCheck,
+  isChainJump,
+  passNotice,
   isAIThinking,
   mode,
   humanSide,
@@ -71,12 +87,15 @@ export function GameHUD({
   capturedByWhite,
   capturedByBlack,
   materialDiff,
+  pieceCounts,
   moves,
   canUndo,
   cameraPreset,
   boardTheme,
   muted,
   dockCollapsed,
+  onlineSnapshot,
+  onlineStatus = 'connected',
   onToggleDock,
   onCameraPreset,
   onBoardTheme,
@@ -90,8 +109,13 @@ export function GameHUD({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  // Pair moves into full-move rows for algebraic notation display
-  const pairedMoves: Array<{ num: number; w?: MoveRecord; b?: MoveRecord }> = [];
+  const meta = GAME_CATALOG[gameId];
+  const isCountGame = meta.scoreMode === 'count';
+  const isOnline = mode === 'online' && Boolean(onlineSnapshot);
+  const isSpectator = isOnline && onlineSnapshot?.yourRole === 'spectator';
+
+  // Pair moves into full-move rows
+  const pairedMoves: Array<{ num: number; w?: UnifiedMoveRecord; b?: UnifiedMoveRecord }> = [];
   for (let i = 0; i < moves.length; i += 2) {
     pairedMoves.push({
       num: Math.floor(i / 2) + 1,
@@ -100,13 +124,75 @@ export function GameHUD({
     });
   }
 
-  const whiteLabel = mode === 'ai' ? (humanSide === 'w' ? 'คุณ (ขาว)' : 'AI (ขาว)') : 'ผู้เล่นขาว';
-  const blackLabel = mode === 'ai' ? (humanSide === 'b' ? 'คุณ (ดำ)' : 'AI (ดำ)') : 'ผู้เล่นดำ';
+  const whiteLabel = isOnline
+    ? `${onlineSnapshot!.players.w?.name ?? 'รอผู้เล่นขาว...'}${
+        onlineSnapshot!.yourRole === 'w' ? ' (คุณ)' : ''
+      }`
+    : mode === 'ai'
+      ? humanSide === 'w'
+        ? 'คุณ (ขาว)'
+        : 'AI (ขาว)'
+      : 'ผู้เล่นขาว';
+
+  const blackLabel = isOnline
+    ? `${onlineSnapshot!.players.b?.name ?? 'รอผู้เล่นดำ...'}${
+        onlineSnapshot!.yourRole === 'b' ? ' (คุณ)' : ''
+      }`
+    : mode === 'ai'
+      ? humanSide === 'b'
+        ? 'คุณ (ดำ)'
+        : 'AI (ดำ)'
+      : 'ผู้เล่นดำ';
+
+  const waitingForOpponent =
+    isOnline && (!onlineSnapshot?.players.w || !onlineSnapshot?.players.b);
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none">
-      {/* Top-Left Player Turn & Clock Cluster */}
-      <div className="absolute top-4 left-4 flex flex-col gap-2 pointer-events-auto max-w-[300px]">
+      {/* Top-Left Player Turn, Score & Clock Cluster */}
+      <div className="absolute top-4 left-4 flex flex-col gap-2 pointer-events-auto max-w-[310px]">
+        {/* Game Name & Online Room Header Line */}
+        <div className="px-3 py-1.5 rounded-lg bg-[#0e1116]/90 border border-white/10 text-xs flex items-center justify-between gap-3">
+          <span className="font-semibold text-[#f3efe6] truncate">{meta.nameTh}</span>
+          {isOnline ? (
+            <span className="flex items-center gap-1.5 text-[11px] font-mono-num text-[#d4af53] shrink-0">
+              {onlineStatus === 'connected' ? (
+                <Wifi className="w-3 h-3 text-[#34d399]" />
+              ) : (
+                <WifiOff className="w-3 h-3 text-[#f87171]" />
+              )}
+              <span>ห้อง {onlineSnapshot!.code}</span>
+            </span>
+          ) : (
+            <span className="text-[11px] font-mono-num text-[#9e978a] shrink-0">
+              ตาที่ {moves.length}
+            </span>
+          )}
+        </div>
+
+        {/* Waiting for Opponent Notice */}
+        {waitingForOpponent && (
+          <div className="px-3 py-2 rounded-lg bg-[#161c28]/95 border border-[#d4af53]/45 text-xs text-[#f3efe6] flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-semibold text-[#f5d27a]">รอคู่แข่งเข้าร่วมห้อง</div>
+              <div className="text-[11px] text-[#b8b0a0]">
+                รหัสห้อง: <strong className="font-mono-num text-white">{onlineSnapshot!.code}</strong>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onCopyBoardLink();
+                setCopiedLink(true);
+                window.setTimeout(() => setCopiedLink(false), 2000);
+              }}
+              className="px-2.5 py-1 rounded-md bg-[#d4af53] hover:bg-[#e1be64] text-[#111318] text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {copiedLink ? 'คัดลอกแล้ว' : 'เชิญเพื่อน'}
+            </button>
+          </div>
+        )}
+
         {/* Black Card */}
         <div
           className={`flex items-center justify-between gap-4 px-3.5 py-2 rounded-xl border transition-colors ${
@@ -121,17 +207,27 @@ export function GameHUD({
               <div className="text-xs font-semibold text-[#f3efe6] truncate">
                 {blackLabel}
                 {turn === 'b' && isAIThinking && ' · กำลังคิด...'}
+                {isOnline &&
+                  onlineSnapshot?.players.b &&
+                  !onlineSnapshot.players.b.connected &&
+                  ' · ออฟไลน์'}
               </div>
-              <div className="flex items-center gap-0.5 min-h-[16px] mt-0.5">
-                {capturedByBlack.slice(0, 10).map((p, idx) => (
-                  <ChessPieceIcon key={idx} type={p} color="w" className="w-3.5 h-3.5" />
-                ))}
-                {materialDiff < 0 && (
-                  <span className="text-[11px] font-mono-num text-[#d4af53] ml-1">
-                    +{Math.abs(materialDiff)}
-                  </span>
-                )}
-              </div>
+              {isCountGame ? (
+                <div className="text-[11px] font-mono-num text-[#d4af53] mt-0.5">
+                  หมากบนกระดาน: {pieceCounts.b} ตัว
+                </div>
+              ) : (
+                <div className="flex items-center gap-0.5 min-h-[16px] mt-0.5">
+                  {capturedByBlack.slice(0, 10).map((p, idx) => (
+                    <ChessPieceIcon key={idx} type={p} color="w" className="w-3.5 h-3.5" />
+                  ))}
+                  {materialDiff < 0 && (
+                    <span className="text-[11px] font-mono-num text-[#d4af53] ml-1">
+                      +{Math.abs(materialDiff)}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
           {isTimed && (
@@ -161,17 +257,27 @@ export function GameHUD({
               <div className="text-xs font-semibold text-[#f3efe6] truncate">
                 {whiteLabel}
                 {turn === 'w' && isAIThinking && ' · กำลังคิด...'}
+                {isOnline &&
+                  onlineSnapshot?.players.w &&
+                  !onlineSnapshot.players.w.connected &&
+                  ' · ออฟไลน์'}
               </div>
-              <div className="flex items-center gap-0.5 min-h-[16px] mt-0.5">
-                {capturedByWhite.slice(0, 10).map((p, idx) => (
-                  <ChessPieceIcon key={idx} type={p} color="b" className="w-3.5 h-3.5" />
-                ))}
-                {materialDiff > 0 && (
-                  <span className="text-[11px] font-mono-num text-[#d4af53] ml-1">
-                    +{materialDiff}
-                  </span>
-                )}
-              </div>
+              {isCountGame ? (
+                <div className="text-[11px] font-mono-num text-[#d4af53] mt-0.5">
+                  หมากบนกระดาน: {pieceCounts.w} ตัว
+                </div>
+              ) : (
+                <div className="flex items-center gap-0.5 min-h-[16px] mt-0.5">
+                  {capturedByWhite.slice(0, 10).map((p, idx) => (
+                    <ChessPieceIcon key={idx} type={p} color="b" className="w-3.5 h-3.5" />
+                  ))}
+                  {materialDiff > 0 && (
+                    <span className="text-[11px] font-mono-num text-[#d4af53] ml-1">
+                      +{materialDiff}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
           {isTimed && (
@@ -187,17 +293,39 @@ export function GameHUD({
           )}
         </div>
 
-        {/* Turn / Check Status Line (clean static label, no pulsing dots) */}
+        {/* Turn / Check / Chain Jump Status Line */}
         <div className="px-3 py-1.5 rounded-lg bg-[#0e1116]/88 border border-white/10 text-xs flex items-center justify-between gap-3">
           <span className="text-[#c5beb2]">
-            ตาเดิน: <strong className="text-[#f6f1e6]">{turn === 'w' ? 'ฝ่ายขาว' : 'ฝ่ายดำ'}</strong>
+            {isSpectator ? (
+              <span>
+                ผู้ชม · ตา <strong className="text-[#f6f1e6]">{turn === 'w' ? 'ขาว' : 'ดำ'}</strong>
+              </span>
+            ) : (
+              <span>
+                ตาเดิน: <strong className="text-[#f6f1e6]">{turn === 'w' ? 'ฝ่ายขาว' : 'ฝ่ายดำ'}</strong>
+                {isOnline && onlineSnapshot?.yourRole === turn && (
+                  <span className="text-[#34d399] font-semibold"> (ตาคุณ)</span>
+                )}
+              </span>
+            )}
           </span>
           {inCheck && (
             <span className="font-semibold text-[#fca5a5]">
               รุก (Check)!
             </span>
           )}
+          {isChainJump && (
+            <span className="font-semibold text-[#fbbf24]">
+              กินต่อได้! เลือกช่องกระโดด
+            </span>
+          )}
         </div>
+
+        {passNotice && (
+          <div className="px-3 py-1.5 rounded-lg bg-[#1c2331]/95 border border-[#38bdf8]/45 text-xs text-[#93c5fd]">
+            {passNotice}
+          </div>
+        )}
       </div>
 
       {/* Top-Right Compact Action Buttons & Slide-out Move History */}
@@ -211,7 +339,7 @@ export function GameHUD({
             window.setTimeout(() => setCopiedLink(false), 2000);
           }}
           className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0e1116]/90 border border-white/12 hover:border-[#d4af53]/50 text-xs font-medium text-[#e9e3d7] transition-colors whitespace-nowrap cursor-pointer"
-          title="คัดลอกลิ้งตำแหน่งกระดานปัจจุบัน"
+          title={isOnline ? 'คัดลอกลิ้งเชิญเข้าห้องออนไลน์' : 'คัดลอกลิ้งตำแหน่งกระดานปัจจุบัน'}
         >
           {copiedLink ? (
             <>
@@ -221,7 +349,7 @@ export function GameHUD({
           ) : (
             <>
               <Link2 className="w-3.5 h-3.5 text-[#d4af53]" />
-              <span className="hidden sm:inline">แชร์ลิ้ง</span>
+              <span className="hidden sm:inline">{isOnline ? 'ลิ้งเชิญ' : 'แชร์ลิ้ง'}</span>
             </>
           )}
         </button>
@@ -237,18 +365,18 @@ export function GameHUD({
           type="button"
           onClick={onBackToMenu}
           className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0e1116]/90 border border-white/12 hover:border-white/30 text-xs font-medium text-[#c8c2b6] hover:text-white transition-colors whitespace-nowrap cursor-pointer"
-          title="กลับหน้าตั้งค่า"
+          title="เปลี่ยนเกม / ออกจากห้อง"
         >
           <RotateCcw className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">ตั้งค่าใหม่</span>
+          <span className="hidden sm:inline">{isOnline ? 'ออกห้อง' : 'เปลี่ยนเกม'}</span>
         </button>
       </div>
 
-      {/* Collapsible Move History Drawer (only open when user toggles it) */}
+      {/* Collapsible Move History Drawer */}
       {historyOpen && (
         <div className="absolute top-16 right-4 w-64 max-h-[52vh] flex flex-col rounded-xl bg-[#0e1116]/95 border border-white/12 shadow-2xl pointer-events-auto overflow-hidden">
           <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-white/10">
-            <span className="text-xs font-semibold text-[#f3efe6]">บันทึกการเดิน (SAN)</span>
+            <span className="text-xs font-semibold text-[#f3efe6]">บันทึกการเดิน</span>
             <button
               type="button"
               onClick={() => setHistoryOpen(false)}
@@ -267,11 +395,11 @@ export function GameHUD({
               pairedMoves.map((row) => (
                 <div
                   key={row.num}
-                  className="grid grid-cols-[28px_1fr_1fr] items-center px-2 py-1 rounded bg-white/[0.02]"
+                  className="grid grid-cols-[26px_1fr_1fr] items-center gap-1 px-2 py-1 rounded bg-white/[0.02]"
                 >
                   <span className="text-[#857f74]">{row.num}.</span>
-                  <span className="text-[#f4efe4]">{row.w?.san ?? ''}</span>
-                  <span className="text-[#cbc4b8]">{row.b?.san ?? ''}</span>
+                  <span className="text-[#f4efe4] truncate">{row.w?.notation ?? ''}</span>
+                  <span className="text-[#cbc4b8] truncate">{row.b?.notation ?? ''}</span>
                 </div>
               ))
             )}
@@ -353,27 +481,31 @@ export function GameHUD({
 
           {/* Gameplay Actions */}
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onUndo}
-              disabled={!canUndo || isAIThinking}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#161b24] border border-white/10 hover:border-white/25 disabled:opacity-40 text-xs font-medium text-[#e9e3d7] whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
-              title="เดินย้อนกลับ"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-              <span>ย้อนกลับ</span>
-            </button>
+            {!isOnline && (
+              <>
+                <button
+                  type="button"
+                  onClick={onUndo}
+                  disabled={!canUndo || isAIThinking}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#161b24] border border-white/10 hover:border-white/25 disabled:opacity-40 text-xs font-medium text-[#e9e3d7] whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
+                  title="เดินย้อนกลับ"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span>ย้อนกลับ</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={onHint}
-              disabled={isAIThinking}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#161b24] border border-white/10 hover:border-[#38bdf8]/50 disabled:opacity-40 text-xs font-medium text-[#93c5fd] whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
-              title="แนะนำตาเดินที่ดีที่สุด"
-            >
-              <Lightbulb className="w-3.5 h-3.5" />
-              <span>แนะนำ</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={onHint}
+                  disabled={isAIThinking}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#161b24] border border-white/10 hover:border-[#38bdf8]/50 disabled:opacity-40 text-xs font-medium text-[#93c5fd] whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
+                  title="แนะนำตาเดินที่ดีที่สุด"
+                >
+                  <Lightbulb className="w-3.5 h-3.5" />
+                  <span>แนะนำ</span>
+                </button>
+              </>
+            )}
 
             <button
               type="button"
@@ -385,15 +517,17 @@ export function GameHUD({
               {muted ? <VolumeX className="w-4 h-4 text-[#f87171]" /> : <Volume2 className="w-4 h-4" />}
             </button>
 
-            <button
-              type="button"
-              onClick={onResign}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#2a1619] border border-[#ef4444]/35 hover:border-[#ef4444]/70 text-xs font-medium text-[#fca5a5] whitespace-nowrap cursor-pointer"
-              title="ยอมแพ้ในกระดานนี้"
-            >
-              <Flag className="w-3.5 h-3.5" />
-              <span>ยอมแพ้</span>
-            </button>
+            {!isSpectator && (
+              <button
+                type="button"
+                onClick={onResign}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#2a1619] border border-[#ef4444]/35 hover:border-[#ef4444]/70 text-xs font-medium text-[#fca5a5] whitespace-nowrap cursor-pointer"
+                title="ยอมแพ้ในกระดานนี้"
+              >
+                <Flag className="w-3.5 h-3.5" />
+                <span>ยอมแพ้</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

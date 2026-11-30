@@ -1,21 +1,27 @@
 import { RotateCcw, Trophy, Scale, Home } from 'lucide-react';
 import type { Color, PieceSymbol } from 'chess.js';
-import type { GameOverState, MoveRecord, PendingPromotion } from '../types/chess';
-import { ChessPieceIcon } from './ChessPieceIcon';
+import type { PendingPromotion } from '../types/chess.ts';
+import type { UnifiedGameOverState } from '../types/boardGame.ts';
+import { ChessPieceIcon } from './ChessPieceIcon.tsx';
 
 interface PromotionModalProps {
   pending: PendingPromotion;
-  onSelect: (piece: Exclude<PieceSymbol, 'p' | 'k'>) => void;
+  allowKing?: boolean;
+  onSelect: (piece: Exclude<PieceSymbol, 'p'>) => void;
 }
 
-const PROMO_OPTIONS: Array<{ piece: Exclude<PieceSymbol, 'p' | 'k'>; label: string }> = [
+const BASE_PROMO_OPTIONS: Array<{ piece: Exclude<PieceSymbol, 'p'>; label: string }> = [
   { piece: 'q', label: 'ควีน (Queen)' },
   { piece: 'r', label: 'เรือ (Rook)' },
   { piece: 'b', label: 'บิชอป (Bishop)' },
   { piece: 'n', label: 'ม้า (Knight)' },
 ];
 
-export function PromotionModal({ pending, onSelect }: PromotionModalProps) {
+export function PromotionModal({ pending, allowKing = false, onSelect }: PromotionModalProps) {
+  const options = allowKing
+    ? [...BASE_PROMO_OPTIONS, { piece: 'k' as const, label: 'คิง (King)' }]
+    : BASE_PROMO_OPTIONS;
+
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/65 p-4">
       <div className="w-full max-w-sm rounded-2xl bg-[#11151d] border border-[#d4af53]/45 p-6 shadow-2xl">
@@ -26,16 +32,18 @@ export function PromotionModal({ pending, onSelect }: PromotionModalProps) {
           เลือกหมากที่ต้องการเปลี่ยนบนช่อง {pending.to.toUpperCase()}
         </p>
 
-        <div className="grid grid-cols-2 gap-3">
-          {PROMO_OPTIONS.map((opt) => (
+        <div className={`grid ${allowKing ? 'grid-cols-3' : 'grid-cols-2'} gap-3`}>
+          {options.map((opt) => (
             <button
               key={opt.piece}
               type="button"
               onClick={() => onSelect(opt.piece)}
-              className="flex flex-col items-center gap-2 p-3.5 rounded-xl bg-[#191f2b] hover:bg-[#232b3b] border border-white/10 hover:border-[#d4af53] transition-colors cursor-pointer"
+              className="flex flex-col items-center gap-2 p-3 rounded-xl bg-[#191f2b] hover:bg-[#232b3b] border border-white/10 hover:border-[#d4af53] transition-colors cursor-pointer"
             >
-              <ChessPieceIcon type={opt.piece} color={pending.color} className="w-11 h-11" />
-              <span className="text-xs font-semibold text-[#f3efe6]">{opt.label}</span>
+              <ChessPieceIcon type={opt.piece} color={pending.color} className="w-10 h-10" />
+              <span className="text-[11px] font-semibold text-[#f3efe6] text-center">
+                {opt.label}
+              </span>
             </button>
           ))}
         </div>
@@ -45,15 +53,30 @@ export function PromotionModal({ pending, onSelect }: PromotionModalProps) {
 }
 
 interface GameOverModalProps {
-  result: GameOverState;
+  result: UnifiedGameOverState;
+  isOnline?: boolean;
+  yourRole?: Color | 'spectator';
+  rematchVotes?: Color[];
   onPlayAgain: () => void;
+  onRequestRematch?: () => void;
   onBackToMenu: () => void;
 }
 
-export function GameOverModal({ result, onPlayAgain, onBackToMenu }: GameOverModalProps) {
+export function GameOverModal({
+  result,
+  isOnline = false,
+  yourRole = 'w',
+  rematchVotes = [],
+  onPlayAgain,
+  onRequestRematch,
+  onBackToMenu,
+}: GameOverModalProps) {
   const isDraw = result.winner === 'draw';
   const winnerLabel =
     result.winner === 'w' ? 'ฝ่ายขาวชนะ' : result.winner === 'b' ? 'ฝ่ายดำชนะ' : 'เสมอกัน';
+
+  const hasVotedRematch =
+    isOnline && (yourRole === 'w' || yourRole === 'b') && rematchVotes.includes(yourRole);
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/65 p-4">
@@ -70,24 +93,56 @@ export function GameOverModal({ result, onPlayAgain, onBackToMenu }: GameOverMod
         <p className="text-sm font-semibold text-[#d4af53] mt-1">{result.reasonTitle}</p>
         <p className="text-xs text-[#b5aea0] mt-2 leading-relaxed">{result.reasonDetail}</p>
 
-        <div className="mt-5 py-2.5 px-4 rounded-xl bg-[#171c26] border border-white/8 text-xs text-[#c7c0b3]">
+        {result.finalScore && (
+          <div className="mt-4 py-2.5 px-4 rounded-xl bg-[#171c26] border border-white/10 flex items-center justify-center gap-6 text-xs">
+            <span className="text-[#f3efe6]">
+              ฝ่ายขาว: <strong className="font-mono-num text-[#f5d27a]">{result.finalScore.w}</strong>
+            </span>
+            <span className="text-[#6b665c]">·</span>
+            <span className="text-[#f3efe6]">
+              ฝ่ายดำ: <strong className="font-mono-num text-[#f5d27a]">{result.finalScore.b}</strong>
+            </span>
+          </div>
+        )}
+
+        <div className="mt-3 py-2.5 px-4 rounded-xl bg-[#171c26] border border-white/8 text-xs text-[#c7c0b3]">
           จำนวนตาที่เดินทั้งหมด:{' '}
           <span className="font-mono-num font-semibold text-white">{result.totalMoves}</span> ตา
         </div>
 
         <div className="mt-6 flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onPlayAgain}
-            className="flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#d4af53] hover:bg-[#e1be64] text-[#111318] font-bold text-sm transition-colors cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4" />
-            <span>เล่นอีกครั้ง</span>
-          </button>
+          {isOnline ? (
+            yourRole !== 'spectator' && onRequestRematch ? (
+              <button
+                type="button"
+                disabled={hasVotedRematch}
+                onClick={onRequestRematch}
+                className="flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#d4af53] hover:bg-[#e1be64] disabled:bg-[#232b3b] disabled:text-[#f5d27a] text-[#111318] font-bold text-sm transition-colors cursor-pointer disabled:cursor-default"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>
+                  {hasVotedRematch
+                    ? `รออีกฝ่ายยืนยัน (${rematchVotes.length}/2)`
+                    : `ขอเล่นอีกครั้ง (${rematchVotes.length}/2)`}
+                </span>
+              </button>
+            ) : null
+          ) : (
+            <button
+              type="button"
+              onClick={onPlayAgain}
+              className="flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#d4af53] hover:bg-[#e1be64] text-[#111318] font-bold text-sm transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>เล่นอีกครั้ง</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onBackToMenu}
-            className="flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#1a202c] hover:bg-[#242c3d] border border-white/12 text-[#e9e3d7] font-semibold text-sm transition-colors cursor-pointer"
+            className={`${
+              isOnline && yourRole === 'spectator' ? 'flex-1' : ''
+            } flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#1a202c] hover:bg-[#242c3d] border border-white/12 text-[#e9e3d7] font-semibold text-sm transition-colors cursor-pointer`}
           >
             <Home className="w-4 h-4" />
             <span>หน้าหลัก</span>
@@ -96,83 +151,4 @@ export function GameOverModal({ result, onPlayAgain, onBackToMenu }: GameOverMod
       </div>
     </div>
   );
-}
-
-export function getCapturedAndMaterial(moves: MoveRecord[]) {
-  const capturedByWhite: PieceSymbol[] = [];
-  const capturedByBlack: PieceSymbol[] = [];
-  const pts: Record<PieceSymbol, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
-  let diff = 0;
-
-  for (const m of moves) {
-    if (m.captured) {
-      if (m.color === 'w') {
-        capturedByWhite.push(m.captured);
-        diff += pts[m.captured];
-      } else {
-        capturedByBlack.push(m.captured);
-        diff -= pts[m.captured];
-      }
-    }
-    // Promotion adds material difference
-    if (m.promotion) {
-      const gain = pts[m.promotion] - 1;
-      diff += m.color === 'w' ? gain : -gain;
-    }
-  }
-
-  return { capturedByWhite, capturedByBlack, materialDiff: diff };
-}
-
-export function resolveGameOverFromChess(
-  isCheckmate: boolean,
-  isStalemate: boolean,
-  isThreefold: boolean,
-  isInsufficient: boolean,
-  isDraw: boolean,
-  loserTurn: Color,
-  totalMoves: number
-): GameOverState | null {
-  if (isCheckmate) {
-    const winner = loserTurn === 'w' ? 'b' : 'w';
-    return {
-      winner,
-      reasonTitle: 'รุกฆาต (Checkmate)',
-      reasonDetail: `${winner === 'w' ? 'ฝ่ายขาว' : 'ฝ่ายดำ'} รุกฆาตคิงของฝ่ายตรงข้ามได้สำเร็จตามกติกาสากล`,
-      totalMoves,
-    };
-  }
-  if (isStalemate) {
-    return {
-      winner: 'draw',
-      reasonTitle: 'เสมอแบบอับ (Stalemate)',
-      reasonDetail: 'ฝ่ายที่ถึงตาเดินไม่มีตาเดินที่ถูกกติกาและไม่ได้ถูกรุก จึงถือว่าเสมอกัน',
-      totalMoves,
-    };
-  }
-  if (isThreefold) {
-    return {
-      winner: 'draw',
-      reasonTitle: 'เสมอจากการเดินซ้ำ 3 ครั้ง (Threefold Repetition)',
-      reasonDetail: 'รูปแบบตำแหน่งบนกระดานซ้ำกันครบ 3 ครั้งตามกติกา FIDE',
-      totalMoves,
-    };
-  }
-  if (isInsufficient) {
-    return {
-      winner: 'draw',
-      reasonTitle: 'เสมอเพราะหมากไม่พอรุกฆาต (Insufficient Material)',
-      reasonDetail: 'หมากที่เหลืออยู่บนกระดานของทั้งสองฝ่ายไม่สามารถทำรุกฆาตได้',
-      totalMoves,
-    };
-  }
-  if (isDraw) {
-    return {
-      winner: 'draw',
-      reasonTitle: 'เสมอกันตามกติกา 50 ตา (Fifty-Move Rule)',
-      reasonDetail: 'เดินครบ 50 ตาโดยไม่มีการเดินเบี้ยหรือกินหมาก',
-      totalMoves,
-    };
-  }
-  return null;
 }
