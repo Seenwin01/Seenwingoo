@@ -4,6 +4,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Color, PieceSymbol, Square } from 'chess.js';
 import { BoardGameSession } from '../src/engine/boardSession';
 import {
+  GAME_CATALOG,
   GAME_ORDER,
   type GameId,
   type OnlineRoomSnapshot,
@@ -18,6 +19,8 @@ import { TIME_CONTROLS } from '../src/types/chess';
 export interface Env {
   ASSETS: Fetcher;
   LOBBY: DurableObjectNamespace<Lobby>;
+  /** Optional secret: set with `wrangler secret put GEMINI_API_KEY` or in the dashboard. */
+  GEMINI_API_KEY?: string;
 }
 
 const MAX_ROOMS = 500;
@@ -615,7 +618,7 @@ export class Lobby extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === '/api/health') {
-      return Response.json({ ok: true, rooms: rooms.size });
+      return Response.json({ ok: true, rooms: rooms.size, aiCoachReady: Boolean(this.env.GEMINI_API_KEY) });
     }
     if (url.pathname === '/api/rooms') {
       return Response.json({ rooms: listOpenRooms() }, { headers: { 'cache-control': 'no-store' } });
@@ -661,9 +664,140 @@ export class Lobby extends DurableObject<Env> {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// POST /api/ai-coach — port of the Express handler in server.ts (Gemini REST API).
+// ---------------------------------------------------------------------------
+const AI_COACH_MODEL = 'gemini-4-hydrogen';
+const aiCoachRateLimits = new Map<string, { windowStart: number; count: number }>();
+
+function checkAiCoachRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = aiCoachRateLimits.get(ip);
+  if (!entry || now - entry.windowStart > 60_000) {
+    aiCoachRateLimits.set(ip, { windowStart: now, count: 1 });
+    if (aiCoachRateLimits.size > 5000) aiCoachRateLimits.clear();
+    return true;
+  }
+  if (entry.count >= 12) return false;
+  entry.count++;
+  return true;
+}
+
+async function handleAiCoach(request: Request, env: Env): Promise<Response> {
+  const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+  if (!checkAiCoachRateLimit(clientIp)) {
+    return Response.json({ error: 'เรียกใช้ AI Coach ถี่เกินไป กรุณารอสักครู่แล้วลองใหม่' }, { status: 429 });
+  }
+  if (!env.GEMINI_API_KEY) {
+    return Response.json(
+      { error: 'ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์สำหรับวิเคราะห์เกมด้วย AI Coach' },
+      { status: 503 }
+    );
+  }
+
+  const raw = await request.text();
+  if (raw.length > 32 * 1024) {
+    return Response.json({ error: 'รูปแบบคำขอไม่ถูกต้อง' }, { status: 413 });
+  }
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return Response.json({ error: 'รูปแบบคำขอไม่ถูกต้อง' }, { status: 400 });
+  }
+  if (!body || typeof body !== 'object') {
+    return Response.json({ error: 'รูปแบบคำขอไม่ถูกต้อง' }, { status: 400 });
+  }
+
+  const gameId = isValidGameId(body.gameId) ? body.gameId : 'chess';
+  const outcome =
+    body.outcome === 'win' || body.outcome === 'loss' || body.outcome === 'draw' ? body.outcome : 'draw';
+  const playerSide = body.playerSide === 'b' ? 'b' : 'w';
+  const totalMoves =
+    typeof body.totalMoves === 'number' && Number.isFinite(body.totalMoves)
+      ? Math.max(0, Math.min(500, Math.round(body.totalMoves)))
+      : 0;
+  const rawMoves = Array.isArray(body.moves) ? body.moves : [];
+  const cleanedMoves = rawMoves
+    .slice(0, 160)
+    .filter((m): m is string => typeof m === 'string')
+    .map((m) => m.replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, 24))
+    .filter(Boolean);
+
+  const gameMeta = GAME_CATALOG[gameId];
+  const outcomeText = outcome === 'win' ? 'ชนะ' : outcome === 'loss' ? 'แพ้' : 'เสมอ';
+  const sideText = playerSide === 'w' ? 'ฝ่ายขาว' : 'ฝ่ายดำ';
+  const moveNotationText = cleanedMoves.length > 0 ? cleanedMoves.join(' ') : 'จบเกมก่อนเดินหมากมากพอ';
+  const prompt = [
+    `ข้อมูลกระดานล่าสุด:`,
+    `- เกม: ${gameMeta.nameTh} (${gameMeta.subtitleTh})`,
+    `- ฝั่งของผู้เล่น: ${sideText}`,
+    `- ผลลัพธ์: ${outcomeText} (เดินรวม ${totalMoves} ตา)`,
+    `- บันทึกการเดิน: ${moveNotationText}`,
+    `กรุณาวิเคราะห์เป็นภาษาไทยที่อ่านง่าย กระชับ และนำไปฝึกต่อได้จริง`,
+  ].join('\n');
+
+  try {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${AI_COACH_MODEL}:generateContent`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          systemInstruction: {
+            parts: [
+              {
+                text: 'คุณคือโค้ชหมากกระดานระดับปรมาจารย์ วิเคราะห์ภาพรวม จุดเด่น จุดเปลี่ยนสำคัญ และคำแนะนำฝึกต่อเป็นภาษาไทยอย่างแม่นยำและสร้างสรรค์',
+              },
+            ],
+          },
+          generationConfig: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'OBJECT',
+              properties: {
+                accuracyEstimate: { type: 'INTEGER', description: 'Estimated play accuracy percentage between 35 and 99' },
+                summaryTh: { type: 'STRING', description: 'Concise 1-2 sentence Thai match summary' },
+                strengthTh: { type: 'STRING', description: 'One concrete strength observed in Thai' },
+                turningPointTh: { type: 'STRING', description: 'Key turning point or tactical focus to improve in Thai' },
+                nextDrillTh: { type: 'STRING', description: 'Actionable training tip for the next match in Thai' },
+              },
+              required: ['accuracyEstimate', 'summaryTh', 'strengthTh', 'turningPointTh', 'nextDrillTh'],
+            },
+          },
+        }),
+      }
+    );
+    if (!resp.ok) throw new Error(`Gemini HTTP ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
+    const data = (await resp.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('') || '{}';
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    const accuracyRaw = Number(parsed.accuracyEstimate);
+    const accuracyEstimate = Number.isFinite(accuracyRaw) ? Math.max(35, Math.min(99, Math.round(accuracyRaw))) : 76;
+    return Response.json({
+      accuracyEstimate,
+      summaryTh: String(parsed.summaryTh || 'วิเคราะห์ภาพรวมกระดานเรียบร้อยแล้ว'),
+      strengthTh: String(parsed.strengthTh || 'คุมจังหวะเกมและพัฒนาหมากได้ดี'),
+      turningPointTh: String(parsed.turningPointTh || 'ควรทบทวนตาเดินช่วงกลางกระดานเพิ่มเติม'),
+      nextDrillTh: String(parsed.nextDrillTh || 'ลองฝึกโจทย์รุกฆาตประจำวันเพื่อเพิ่มความคมชัด'),
+    });
+  } catch (error) {
+    console.error('AI Coach generation error:', error);
+    return Response.json({ error: 'ไม่สามารถติดต่อ AI Coach ได้ชั่วคราว กรุณาลองใหม่อีกครั้ง' }, { status: 502 });
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
+    if (pathname === '/api/ai-coach') {
+      if (request.method !== 'POST') return Response.json({ error: 'method_not_allowed' }, { status: 405 });
+      return handleAiCoach(request, env);
+    }
     if (pathname === '/ws' || pathname === '/api/health' || pathname === '/api/rooms') {
       const stub = env.LOBBY.get(env.LOBBY.idFromName('lobby'));
       return stub.fetch(request);
