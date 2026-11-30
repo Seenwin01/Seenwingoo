@@ -9,7 +9,18 @@ import {
   RotateCcw,
   RefreshCw,
   LogIn,
+  Flame,
+  Store,
+  Swords,
+  Trophy,
+  Coins,
+  Lock,
+  LogOut,
 } from 'lucide-react';
+import {
+  computeLevelProgress,
+  getRankForRating,
+} from '../data/progressionCatalog.ts';
 import {
   GAME_CATALOG,
   GAME_ORDER,
@@ -22,13 +33,19 @@ import {
   type TimeControlKey,
   type UnifiedGameConfig,
 } from '../types/boardGame.ts';
+import type { PlayerProfile } from '../types/progression.ts';
 import { BOARD_THEMES, TIME_CONTROLS } from '../types/chess.ts';
 import { fetchOpenRooms } from '../net/onlineClient.ts';
 import { ChessPieceIcon } from './ChessPieceIcon.tsx';
+import type { HubTabId } from './PlatformPanels.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 interface TitleOverlayProps {
   config: UnifiedGameConfig;
+  profile: PlayerProfile;
+  isSignedIn: boolean;
+  authBusy: boolean;
+  readyQuestsCount: number;
   hasSavedMatch: boolean;
   savedGameName?: string;
   savedMovesCount: number;
@@ -42,6 +59,9 @@ interface TitleOverlayProps {
   onCreateOnlineRoom: () => void;
   onJoinOnlineRoom: (code: string) => void;
   onCopyAppLink: () => void;
+  onOpenHub: (tab: HubTabId) => void;
+  onSignInGoogle: () => void;
+  onSignOut: () => void;
 }
 
 export function GameCardIcon({ gameId, size = 'w-6 h-6' }: { gameId: GameId; size?: string }) {
@@ -71,6 +91,10 @@ export function GameCardIcon({ gameId, size = 'w-6 h-6' }: { gameId: GameId; siz
 
 export function TitleOverlay({
   config,
+  profile,
+  isSignedIn,
+  authBusy,
+  readyQuestsCount,
   hasSavedMatch,
   savedGameName,
   savedMovesCount,
@@ -84,6 +108,9 @@ export function TitleOverlay({
   onCreateOnlineRoom,
   onJoinOnlineRoom,
   onCopyAppLink,
+  onOpenHub,
+  onSignInGoogle,
+  onSignOut,
 }: TitleOverlayProps) {
   const [copied, setCopied] = useState(false);
   const [roomCodeInput, setRoomCodeInput] = useState('');
@@ -122,31 +149,141 @@ export function TitleOverlay({
   }, [config.mode, onCreateOnlineRoom, onStartGame]);
 
   const activeMeta = GAME_CATALOG[config.gameId];
+  const rank = getRankForRating(profile.rating);
+  const levelInfo = computeLevelProgress(profile.xp);
 
   const selectGame = (gameId: GameId) => {
+    const fallbackTheme = GAME_CATALOG[gameId].defaultTheme;
+    const themeToUse = profile.unlockedSkins.includes(`board:${config.boardTheme}`)
+      ? config.boardTheme
+      : fallbackTheme;
     onChangeConfig({
       ...config,
       gameId,
-      boardTheme: GAME_CATALOG[gameId].defaultTheme,
+      boardTheme: themeToUse,
     });
   };
   const setMode = (mode: ExtendedGameMode) => onChangeConfig({ ...config, mode });
   const setDifficulty = (difficulty: AIDifficulty) => onChangeConfig({ ...config, difficulty });
   const setSide = (playerSide: PlayerSideChoice) => onChangeConfig({ ...config, playerSide });
   const setTime = (timeControl: TimeControlKey) => onChangeConfig({ ...config, timeControl });
-  const setTheme = (boardTheme: BoardTheme) => onChangeConfig({ ...config, boardTheme });
+  const setTheme = (boardTheme: BoardTheme) => {
+    if (!profile.unlockedSkins.includes(`board:${boardTheme}`)) {
+      onOpenHub('shop');
+      return;
+    }
+    onChangeConfig({ ...config, boardTheme });
+  };
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-4 sm:p-7 lg:p-9">
       {/* Left/Side Panel leaving 60%+ live 3D board unobstructed */}
-      <div className="my-auto w-full max-w-[460px] max-h-[92vh] overflow-y-auto thin-scroll pointer-events-auto rounded-2xl bg-[#0e1116]/94 border border-[#d4af53]/25 shadow-2xl p-5 sm:p-6">
+      <div className="my-auto w-full max-w-[475px] max-h-[92vh] overflow-y-auto thin-scroll pointer-events-auto rounded-2xl bg-[#0e1116]/94 border border-[#d4af53]/25 shadow-2xl p-5 sm:p-6">
+        {/* Kingdom Player Strip & Google Cloud Sync */}
+        <div className="p-3 rounded-xl bg-[#141923] border border-[#d4af53]/25 mb-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => onOpenHub('profile')}
+              className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
+            >
+              <span
+                className="w-9 h-9 rounded-lg bg-[#1d2433] border border-[#d4af53]/35 flex items-center justify-center text-base shrink-0"
+                style={{ color: rank.accentHex }}
+              >
+                {rank.emblem}
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[#f6f1e6] group-hover:text-[#f5d27a] truncate">
+                  {profile.displayName}
+                </div>
+                <div className="text-[11px] font-mono-num text-[#b8b0a0] truncate">
+                  {rank.nameEn} {profile.rating} · Lv.{levelInfo.level}
+                </div>
+              </div>
+            </button>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1 text-xs font-mono-num font-bold text-[#fbbf24]">
+                <Coins className="w-3.5 h-3.5" />
+                <span>{profile.coins.toLocaleString()}</span>
+              </div>
+              {isSignedIn ? (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  disabled={authBusy}
+                  title="ออกจากระบบบัญชี Google"
+                  className="p-1.5 rounded-lg bg-[#1b2230] hover:bg-[#252e42] border border-white/10 text-[#b8b0a0] hover:text-white cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onSignInGoogle}
+                  disabled={authBusy}
+                  className="px-2.5 py-1 rounded-lg bg-[#232b3b] hover:bg-[#2e394e] border border-[#d4af53]/40 text-[11px] font-semibold text-[#f5d27a] cursor-pointer"
+                >
+                  {authBusy ? 'กำลังเข้าสู่ระบบ...' : 'ซิงก์ Google'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-2 h-1 rounded bg-white/8 overflow-hidden">
+            <div
+              className="h-full bg-[#d4af53]"
+              style={{ width: `${levelInfo.progressPct}%` }}
+            />
+          </div>
+
+          {/* 4-Way Platform Hub Tabs */}
+          <div className="grid grid-cols-4 gap-1.5 mt-2.5">
+            <button
+              type="button"
+              onClick={() => onOpenHub('quests')}
+              className="flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-lg bg-[#1a202d] hover:bg-[#232b3d] border border-white/8 text-[11px] font-semibold text-[#f3efe6] cursor-pointer"
+            >
+              <Flame className="w-3 h-3 text-[#fb923c] shrink-0" />
+              <span className="truncate">
+                ภารกิจ{readyQuestsCount > 0 ? ` (${readyQuestsCount})` : ''}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenHub('shop')}
+              className="flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-lg bg-[#1a202d] hover:bg-[#232b3d] border border-white/8 text-[11px] font-semibold text-[#f3efe6] cursor-pointer"
+            >
+              <Store className="w-3 h-3 text-[#fbbf24] shrink-0" />
+              <span className="truncate">ร้านสกิน 3D</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenHub('arena')}
+              className="flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-lg bg-[#1a202d] hover:bg-[#232b3d] border border-white/8 text-[11px] font-semibold text-[#f3efe6] cursor-pointer"
+            >
+              <Swords className="w-3 h-3 text-[#38bdf8] shrink-0" />
+              <span className="truncate">โจทย์ & บอส</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenHub('profile')}
+              className="flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-lg bg-[#1a202d] hover:bg-[#232b3d] border border-white/8 text-[11px] font-semibold text-[#f3efe6] cursor-pointer"
+            >
+              <Trophy className="w-3 h-3 text-[#d4af53] shrink-0" />
+              <span className="truncate">อันดับโลก</span>
+            </button>
+          </div>
+        </div>
+
         {/* Brand Emblem & Active Game Title */}
-        <div className="flex items-center gap-3.5 mb-3.5">
-          <div className="w-11 h-11 rounded-xl bg-[#1a1f28] border border-[#d4af53]/35 flex items-center justify-center shrink-0">
-            <GameCardIcon gameId={config.gameId} size="w-7 h-7" />
+        <div className="flex items-center gap-3.5 mb-3">
+          <div className="w-10 h-10 rounded-xl bg-[#1a1f28] border border-[#d4af53]/35 flex items-center justify-center shrink-0">
+            <GameCardIcon gameId={config.gameId} size="w-6 h-6" />
           </div>
           <div className="min-w-0">
-            <h1 className="font-display text-xl sm:text-2xl font-bold tracking-wide text-[#f6f1e6] leading-tight truncate">
+            <h1 className="font-display text-lg sm:text-xl font-bold tracking-wide text-[#f6f1e6] leading-tight truncate">
               คลังเกมกระดาน 3 มิติ
             </h1>
             <p className="text-xs text-[#b8b0a0] mt-0.5 truncate">
@@ -458,29 +595,42 @@ export function TitleOverlay({
 
           {/* Board Finish Swatches */}
           <div>
-            <label className="block text-xs font-medium text-[#b8b0a0] mb-1.5">
-              วัสดุกระดาน
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs font-medium text-[#b8b0a0]">
+                วัสดุกระดาน 3D
+              </label>
+              <button
+                type="button"
+                onClick={() => onOpenHub('shop')}
+                className="text-[11px] text-[#d4af53] hover:text-[#f5d27a] cursor-pointer"
+              >
+                ปลดล็อกเพิ่มในร้านค้า
+              </button>
+            </div>
             <div className="grid grid-cols-3 gap-2">
               {(Object.keys(BOARD_THEMES) as BoardTheme[]).map((themeKey) => {
                 const t = BOARD_THEMES[themeKey];
                 const active = config.boardTheme === themeKey;
+                const unlocked = profile.unlockedSkins.includes(`board:${themeKey}`);
                 return (
                   <button
                     key={themeKey}
                     type="button"
                     onClick={() => setTheme(themeKey)}
-                    className={`flex items-center gap-2 py-2 px-2.5 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                    className={`flex items-center gap-1.5 py-2 px-2 rounded-xl border text-[11px] font-medium transition-colors cursor-pointer ${
                       active
                         ? 'bg-[#1c222d] border-[#d4af53] text-[#f6f1e6]'
-                        : 'bg-[#151922] border-white/8 text-[#a8a194] hover:border-white/20'
+                        : unlocked
+                          ? 'bg-[#151922] border-white/8 text-[#a8a194] hover:border-white/20'
+                          : 'bg-[#12151d] border-white/6 text-[#756f64] hover:border-[#d4af53]/35'
                     }`}
                   >
-                    <span className="flex w-4 h-4 rounded overflow-hidden shrink-0 border border-white/20">
+                    <span className="flex w-3.5 h-3.5 rounded overflow-hidden shrink-0 border border-white/20">
                       <span className="w-1/2 h-full" style={{ backgroundColor: t.swatchLight }} />
                       <span className="w-1/2 h-full" style={{ backgroundColor: t.swatchDark }} />
                     </span>
                     <span className="truncate">{t.name}</span>
+                    {!unlocked && <Lock className="w-3 h-3 shrink-0 ml-auto text-[#d4af53]/70" />}
                   </button>
                 );
               })}

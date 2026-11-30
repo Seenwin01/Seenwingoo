@@ -1,20 +1,47 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import type { Color, PieceSymbol, Square } from 'chess.js';
 import { soundEngine } from './audio/soundEngine.ts';
 import { GameHUD } from './components/GameHUD.tsx';
 import { GameOverModal, PromotionModal } from './components/Modals.tsx';
+import { PlatformPanels, type HubTabId } from './components/PlatformPanels.tsx';
 import { OfflineBanner } from './components/PWAInstallButton.tsx';
 import { TitleOverlay } from './components/TitleOverlay.tsx';
+import { DAILY_QUESTS } from './data/progressionCatalog.ts';
 import {
   BoardGameSession,
   type MoveExecutionResult,
   type SerializedSession,
 } from './engine/boardSession.ts';
 import {
+  auth,
+  signInWithGooglePopup,
+  signOutAccount,
+  testFirestoreConnection,
+} from './firebase.ts';
+import {
   getSavedNickname,
   OnlineGameClient,
   type OnlineConnectionStatus,
 } from './net/onlineClient.ts';
+import {
+  activateRoyalSeasonPass,
+  applyMatchOutcomeToProfile,
+  applyPuzzleSolvedToProfile,
+  buyAndEquipSkin,
+  claimQuestReward,
+  commitMatchRecord,
+  createDefaultProfile,
+  fetchTopLeaderboard,
+  fetchUserMatches,
+  getQuestProgressValue,
+  loadLocalMatches,
+  loadLocalProfile,
+  persistCloudProfile,
+  sanitizeDisplayName,
+  saveLocalProfile,
+  syncSignedInProfile,
+} from './services/progressionService.ts';
 import { ChessSceneController } from './three/ChessSceneController.ts';
 import {
   GAME_CATALOG,
@@ -31,8 +58,17 @@ import {
   type GamePhase,
   type PendingPromotion,
 } from './types/chess.ts';
+import type {
+  BossOpponentDef,
+  ChessPuzzleDef,
+  LeaderboardEntry,
+  MatchRecord,
+  MatchRewardSummary,
+  PlayerProfile,
+} from './types/progression.ts';
 
 const STORAGE_KEY = 'royal_board_games_saved_v1';
+const SOLVED_PUZZLES_KEY = 'royal_solved_puzzles_v1';
 
 interface SavedMatch {
   session: SerializedSession;
@@ -82,6 +118,16 @@ function loadSavedMatch(): SavedMatch | null {
   }
 }
 
+function loadSolvedPuzzles(): string[] {
+  try {
+    const raw = localStorage.getItem(SOLVED_PUZZLES_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? (arr as string[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 const DEFAULT_CONFIG: UnifiedGameConfig = {
   gameId: 'chess',
   mode: 'ai',
@@ -100,8 +146,29 @@ export default function App() {
   const hintTimerRef = useRef<number | null>(null);
   const passTimerRef = useRef<number | null>(null);
 
+  // Progression, Auth & Hub State
+  const [profile, setProfile] = useState<PlayerProfile>(() => loadLocalProfile());
+  const [isSignedIn, setIsSignedIn] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [hubOpen, setHubOpen] = useState(false);
+  const [hubTab, setHubTab] = useState<HubTabId>('quests');
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [recentMatches, setRecentMatches] = useState<MatchRecord[]>(() => loadLocalMatches());
+  const [solvedPuzzleIds, setSolvedPuzzleIds] = useState<string[]>(() => loadSolvedPuzzles());
+  const [matchReward, setMatchReward] = useState<MatchRewardSummary | null>(null);
+
+  // Competitive Boss & Puzzle State
+  const [activeBoss, setActiveBoss] = useState<BossOpponentDef | null>(null);
+  const [activePuzzle, setActivePuzzle] = useState<ChessPuzzleDef | null>(null);
+  const [puzzleStep, setPuzzleStep] = useState(0);
+  const [puzzleFeedback, setPuzzleFeedback] = useState<string | null>(null);
+
+  // Core Game State
   const [phase, setPhase] = useState<GamePhase>('TITLE');
-  const [config, setConfig] = useState<UnifiedGameConfig>(DEFAULT_CONFIG);
+  const [config, setConfig] = useState<UnifiedGameConfig>(() => ({
+    ...DEFAULT_CONFIG,
+    boardTheme: loadLocalProfile().equippedBoardTheme,
+  }));
   const [humanSide, setHumanSide] = useState<Color>('w');
   const [turn, setTurn] = useState<Color>('w');
   const [inCheck, setInCheck] = useState(false);
@@ -121,13 +188,17 @@ export default function App() {
   const [savedMatch, setSavedMatch] = useState<SavedMatch | null>(() => loadSavedMatch());
 
   // Online Multiplayer State
-  const [playerName, setPlayerName] = useState<string>(() => getSavedNickname() || 'ผู้เล่น');
+  const [playerName, setPlayerName] = useState<string>(
+    () => getSavedNickname() || loadLocalProfile().displayName || 'ผู้เล่น'
+  );
   const [onlineSnapshot, setOnlineSnapshot] = useState<OnlineRoomSnapshot | null>(null);
   const [onlineStatus, setOnlineStatus] = useState<OnlineConnectionStatus>('disconnected');
   const [onlineBusy, setOnlineBusy] = useState(false);
   const [onlineError, setOnlineError] = useState<string | null>(null);
 
-  // Refs for stable access inside WebGL / WebSocket callbacks
+  // Refs for stable access inside WebGL / WebSocket / Timers
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
   const configRef = useRef(config);
@@ -140,6 +211,14 @@ export default function App() {
   movesRef.current = moves;
   const onlineSnapshotRef = useRef(onlineSnapshot);
   onlineSnapshotRef.current = onlineSnapshot;
+  const activeBossRef = useRef(activeBoss);
+  activeBossRef.current = activeBoss;
+  const activePuzzleRef = useRef(activePuzzle);
+  activePuzzleRef.current = activePuzzle;
+  const puzzleStepRef = useRef(puzzleStep);
+  puzzleStepRef.current = puzzleStep;
+  const matchRewardedRef = useRef(false);
+
   const selectedSqRef = useRef<Square | null>(null);
   const legalTargetsRef = useRef<UnifiedLegalTarget[]>([]);
   const pendingPromoRef = useRef(pendingPromo);
@@ -163,10 +242,106 @@ export default function App() {
     }
   }, []);
 
+  // Initialize Firebase connection check & Auth listener
+  useEffect(() => {
+    void testFirestoreConnection();
+    void fetchTopLeaderboard().then(setLeaderboard);
+
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (user && user.emailVerified) {
+        setIsSignedIn(true);
+        try {
+          const synced = await syncSignedInProfile(
+            user.uid,
+            user.displayName || profileRef.current.displayName,
+            profileRef.current
+          );
+          setProfile(synced);
+          profileRef.current = synced;
+          setPlayerName(synced.displayName);
+          setConfig((prev) => ({
+            ...prev,
+            boardTheme: synced.equippedBoardTheme,
+          }));
+          sceneRef.current?.setBoardTheme(synced.equippedBoardTheme);
+          sceneRef.current?.setPieceSkin(synced.equippedPieceSkin);
+          const [lb, history] = await Promise.all([
+            fetchTopLeaderboard(),
+            fetchUserMatches(user.uid),
+          ]);
+          setLeaderboard(lb);
+          setRecentMatches(history);
+        } catch (err) {
+          console.error('Auth sync error:', err);
+        }
+      } else {
+        setIsSignedIn(false);
+      }
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  const finalizeMatchProgression = useCallback(
+    (winner: Color | 'draw', totalMoves: number) => {
+      if (matchRewardedRef.current) return;
+      if (configRef.current.mode === 'puzzle') return;
+      if (
+        configRef.current.mode === 'online' &&
+        onlineSnapshotRef.current?.yourRole === 'spectator'
+      ) {
+        return;
+      }
+
+      matchRewardedRef.current = true;
+      const mode = configRef.current.mode;
+      const side =
+        mode === 'online' &&
+        (onlineSnapshotRef.current?.yourRole === 'w' ||
+          onlineSnapshotRef.current?.yourRole === 'b')
+          ? onlineSnapshotRef.current.yourRole
+          : humanSideRef.current;
+
+      const outcome: 'win' | 'loss' | 'draw' =
+        winner === 'draw'
+          ? 'draw'
+          : mode === 'local'
+            ? 'win'
+            : winner === side
+              ? 'win'
+              : 'loss';
+
+      const boss = activeBossRef.current;
+      const { nextProfile, reward, matchRecord } = applyMatchOutcomeToProfile(
+        profileRef.current,
+        {
+          gameId: configRef.current.gameId,
+          mode,
+          outcome,
+          totalMoves,
+          bonusXp: mode === 'boss' && outcome === 'win' && boss ? boss.rewardXp : 0,
+          bonusCoins: mode === 'boss' && outcome === 'win' && boss ? boss.rewardCoins : 0,
+        }
+      );
+
+      setProfile(nextProfile);
+      profileRef.current = nextProfile;
+      setMatchReward(reward);
+      setRecentMatches((prev) => [matchRecord, ...prev].slice(0, 12));
+      void commitMatchRecord(nextProfile, matchRecord).then(() =>
+        fetchTopLeaderboard().then(setLeaderboard)
+      );
+    },
+    []
+  );
+
   const refreshOthelloLegalMarkers = useCallback(() => {
     const session = sessionRef.current;
     if (session.gameId !== 'othello' || phaseRef.current !== 'PLAYING') return;
-    if (configRef.current.mode === 'ai' && session.getTurn() !== humanSideRef.current) {
+    if (
+      (configRef.current.mode === 'ai' || configRef.current.mode === 'boss') &&
+      session.getTurn() !== humanSideRef.current
+    ) {
       sceneRef.current?.setSelectionAndLegalMoves(null, []);
       return;
     }
@@ -208,6 +383,13 @@ export default function App() {
       const isRematchReset =
         !isInitialJoin && snapshot.moves.length === 0 && prevLen > 0;
 
+      if (isInitialJoin || isRematchReset) {
+        matchRewardedRef.current = false;
+        setMatchReward(null);
+        setActiveBoss(null);
+        setActivePuzzle(null);
+      }
+
       const syncedSession = new BoardGameSession(
         snapshot.gameId,
         snapshot.serialized ?? {
@@ -219,7 +401,7 @@ export default function App() {
       );
       sessionRef.current = syncedSession;
 
-      const theme = GAME_CATALOG[snapshot.gameId].defaultTheme;
+      const theme = profileRef.current.equippedBoardTheme || GAME_CATALOG[snapshot.gameId].defaultTheme;
       const nextCfg: UnifiedGameConfig = {
         ...configRef.current,
         gameId: snapshot.gameId,
@@ -251,6 +433,7 @@ export default function App() {
         sceneRef.current?.showHint(null, null);
         if (isInitialJoin) {
           sceneRef.current?.setBoardTheme(nextCfg.boardTheme);
+          sceneRef.current?.setPieceSkin(profileRef.current.equippedPieceSkin);
         }
         const preset: CameraPreset = snapshot.yourRole === 'b' ? 'black' : 'classic';
         setCameraPreset(preset);
@@ -283,6 +466,10 @@ export default function App() {
         }
       }
 
+      if (snapshot.gameOver) {
+        finalizeMatchProgression(snapshot.gameOver.winner, snapshot.gameOver.totalMoves);
+      }
+
       if (snapshot.passedPlayer && isNewMove) {
         showPassToast(snapshot.passedPlayer);
       }
@@ -294,7 +481,6 @@ export default function App() {
         totalInitialPieces: snapshot.totalInitialPieces,
       });
 
-      // Highlight chain jump or Othello legal squares when it is your turn
       if (!snapshot.gameOver && snapshot.yourRole === snapshot.turn) {
         if (snapshot.chainSquare) {
           const targets = syncedSession.getLegalTargets(snapshot.chainSquare);
@@ -320,10 +506,9 @@ export default function App() {
       setPhase(nextPhase);
       phaseRef.current = nextPhase;
     },
-    [showPassToast]
+    [finalizeMatchProgression, showPassToast]
   );
 
-  // Bind OnlineGameClient callbacks
   useEffect(() => {
     const client = onlineClientRef.current;
     client.setHandlers({
@@ -413,12 +598,15 @@ export default function App() {
       setMoves((prev) => {
         const nextMoves = [...prev, res.record!];
         if (res.gameOver) {
+          if (configRef.current.mode !== 'puzzle') {
+            finalizeMatchProgression(res.gameOver.winner, res.gameOver.totalMoves);
+          }
           setGameOver(res.gameOver);
           setPhase('GAME_OVER');
           phaseRef.current = 'GAME_OVER';
           localStorage.removeItem(STORAGE_KEY);
           setSavedMatch(null);
-        } else {
+        } else if (configRef.current.mode !== 'puzzle') {
           try {
             const payload: SavedMatch = {
               session: session.serialize(),
@@ -438,13 +626,14 @@ export default function App() {
 
       return true;
     },
-    [showPassToast]
+    [finalizeMatchProgression, showPassToast]
   );
 
   const scheduleAITurnIfNeeded = useCallback(() => {
     const session = sessionRef.current;
     if (session.isGameOver()) return;
-    if (configRef.current.mode !== 'ai') return;
+    const mode = configRef.current.mode;
+    if (mode !== 'ai' && mode !== 'boss') return;
     if (session.getTurn() === humanSideRef.current) return;
 
     setIsAIThinking(true);
@@ -476,6 +665,47 @@ export default function App() {
     }, delay);
   }, [applyExecutionResult]);
 
+  const completePuzzleWin = useCallback((puzzle: ChessPuzzleDef, totalMoves: number) => {
+    const { nextProfile, newlyUnlocked, leveledUpTo } = applyPuzzleSolvedToProfile(
+      profileRef.current,
+      puzzle.rewardXp,
+      puzzle.rewardCoins
+    );
+    setProfile(nextProfile);
+    profileRef.current = nextProfile;
+    void persistCloudProfile(nextProfile);
+
+    setSolvedPuzzleIds((prev) => {
+      const next = prev.includes(puzzle.id) ? prev : [...prev, puzzle.id];
+      try {
+        localStorage.setItem(SOLVED_PUZZLES_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+
+    setMatchReward({
+      outcome: 'win',
+      ratingDelta: 0,
+      newRating: nextProfile.rating,
+      xpEarned: puzzle.rewardXp,
+      coinsEarned: puzzle.rewardCoins,
+      seasonXpEarned: Math.round(puzzle.rewardXp * 0.7),
+      firstWinBonus: false,
+      leveledUpTo,
+      newlyUnlockedAchievements: newlyUnlocked,
+    });
+    setGameOver({
+      winner: 'w',
+      reasonTitle: 'ไขโจทย์รุกฆาตสำเร็จ!',
+      reasonDetail: `${puzzle.titleTh} · รับ +${puzzle.rewardXp} XP และ +${puzzle.rewardCoins} Royal Coins`,
+      totalMoves,
+    });
+    setPhase('GAME_OVER');
+    phaseRef.current = 'GAME_OVER';
+  }, []);
+
   const handleSquareClick = useCallback(
     (sq: Square) => {
       if (phaseRef.current !== 'PLAYING') return;
@@ -488,7 +718,11 @@ export default function App() {
       const currentTurn = session.getTurn();
       const activeMode = configRef.current.mode;
 
-      if (activeMode === 'ai' && currentTurn !== humanSideRef.current) {
+      if ((activeMode === 'ai' || activeMode === 'boss') && currentTurn !== humanSideRef.current) {
+        return;
+      }
+
+      if (activeMode === 'puzzle' && currentTurn !== 'w') {
         return;
       }
 
@@ -498,6 +732,70 @@ export default function App() {
           soundEngine.playIllegal();
           return;
         }
+      }
+
+      // Puzzle verification mode
+      if (activeMode === 'puzzle' && activePuzzleRef.current) {
+        const selectedSq = selectedSqRef.current;
+        if (selectedSq) {
+          const target = legalTargetsRef.current.find((t) => t.to === sq);
+          if (target) {
+            const puzzle = activePuzzleRef.current;
+            const stepIdx = puzzleStepRef.current;
+            const expected = puzzle.solutionLine[stepIdx];
+            if (expected && selectedSq === expected.from && sq === expected.to) {
+              const res = session.tryMove({ from: selectedSq, to: sq, promotion: 'q' });
+              if (res.ok) {
+                setPuzzleFeedback('เยี่ยมมาก! ตาเดินถูกต้อง');
+                applyExecutionResult(res);
+
+                if (expected.replyFrom && expected.replyTo && !res.gameOver) {
+                  setIsAIThinking(true);
+                  const nextIdx = stepIdx + 1;
+                  setPuzzleStep(nextIdx);
+                  puzzleStepRef.current = nextIdx;
+                  aiTimerRef.current = window.setTimeout(() => {
+                    aiTimerRef.current = null;
+                    setIsAIThinking(false);
+                    const reply = session.tryMove({
+                      from: expected.replyFrom!,
+                      to: expected.replyTo!,
+                    });
+                    applyExecutionResult(reply);
+                  }, 380);
+                } else {
+                  const nextIdx = stepIdx + 1;
+                  setPuzzleStep(nextIdx);
+                  puzzleStepRef.current = nextIdx;
+                  if (nextIdx >= puzzle.solutionLine.length || res.gameOver) {
+                    completePuzzleWin(puzzle, movesRef.current.length + 1);
+                  }
+                }
+              }
+            } else {
+              soundEngine.playIllegal();
+              clearSelection();
+              setPuzzleFeedback('ยังไม่ใช่นะ ลองหาตาเดินที่รุกหรือบีบคิงให้จนมุม');
+            }
+            return;
+          }
+        }
+
+        const piece = session.getPieceAt(sq);
+        if (piece && piece.color === 'w') {
+          if (selectedSq === sq) {
+            clearSelection();
+            return;
+          }
+          const targets = session.getLegalTargets(sq);
+          selectedSqRef.current = sq;
+          legalTargetsRef.current = targets;
+          sceneRef.current?.setSelectionAndLegalMoves(sq, targets);
+          soundEngine.playSelect();
+        } else {
+          clearSelection();
+        }
+        return;
       }
 
       // Othello: direct placement on legal square
@@ -589,7 +887,7 @@ export default function App() {
         clearSelection();
       }
     },
-    [applyExecutionResult, clearSelection, scheduleAITurnIfNeeded]
+    [applyExecutionResult, clearSelection, completePuzzleWin, scheduleAITurnIfNeeded]
   );
 
   onSquareClickRef.current = handleSquareClick;
@@ -599,13 +897,15 @@ export default function App() {
     const mount = canvasMountRef.current;
     if (!mount) return;
 
+    const initialProfile = profileRef.current;
     const controller = new ChessSceneController(
       mount,
       {
         onSquareClick: (sq) => onSquareClickRef.current(sq),
         onWebGLContextLost: () => setWebglLost(true),
       },
-      DEFAULT_CONFIG.boardTheme
+      initialProfile.equippedBoardTheme,
+      initialProfile.equippedPieceSkin
     );
     sceneRef.current = controller;
 
@@ -622,7 +922,7 @@ export default function App() {
       setConfig((prev) => ({ ...prev, mode: 'online' }));
       setOnlineBusy(true);
       onlineClientRef.current
-        .joinRoom(roomParam, getSavedNickname() || 'ผู้เล่น')
+        .joinRoom(roomParam, getSavedNickname() || initialProfile.displayName)
         .catch((err) => {
           setOnlineBusy(false);
           setOnlineError(err instanceof Error ? err.message : 'ไม่สามารถเข้าร่วมห้องได้');
@@ -639,7 +939,7 @@ export default function App() {
         try {
           const loaded = new BoardGameSession(restored.gameId, restored);
           sessionRef.current = loaded;
-          const theme = GAME_CATALOG[restored.gameId].defaultTheme;
+          const theme = initialProfile.equippedBoardTheme || GAME_CATALOG[restored.gameId].defaultTheme;
           setConfig((prev) => ({
             ...prev,
             gameId: restored!.gameId,
@@ -701,10 +1001,18 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [clearSelection]);
 
-  // Local Clock countdown (Online mode clock is driven authoritatively by server)
+  // Local Clock countdown
   const isTimed = TIME_CONTROLS[config.timeControl].initialSeconds > 0;
   useEffect(() => {
-    if (config.mode === 'online' || phase !== 'PLAYING' || !isTimed || pendingPromo) return;
+    if (
+      config.mode === 'online' ||
+      config.mode === 'puzzle' ||
+      phase !== 'PLAYING' ||
+      !isTimed ||
+      pendingPromo
+    ) {
+      return;
+    }
 
     const interval = window.setInterval(() => {
       setClocks((prev) => {
@@ -715,6 +1023,7 @@ export default function App() {
           soundEngine.playCheckmate(
             configRef.current.mode === 'local' || winner === humanSideRef.current
           );
+          finalizeMatchProgression(winner, moves.length);
           setGameOver({
             winner,
             reasonTitle: 'หมดเวลา (Flag Fall)',
@@ -730,13 +1039,52 @@ export default function App() {
     }, 1000);
 
     return () => window.clearInterval(interval);
-  }, [config.mode, phase, isTimed, turn, pendingPromo, moves.length]);
+  }, [config.mode, phase, isTimed, turn, pendingPromo, moves.length, finalizeMatchProgression]);
 
   const startNewGame = useCallback(
     (overrideConfig?: UnifiedGameConfig) => {
       clearTimers();
       const activeCfg = overrideConfig ?? configRef.current;
       if (activeCfg.mode === 'online') return;
+      if (activeCfg.mode === 'puzzle' && activePuzzleRef.current) {
+        // Replay active puzzle
+        const pz = activePuzzleRef.current;
+        const freshPz = new BoardGameSession('chess', {
+          gameId: 'chess',
+          fen: pz.fen,
+          turn: 'w',
+        });
+        sessionRef.current = freshPz;
+        matchRewardedRef.current = false;
+        setMatchReward(null);
+        setPuzzleStep(0);
+        puzzleStepRef.current = 0;
+        setPuzzleFeedback(null);
+        setMoves([]);
+        setGameOver(null);
+        setPendingPromo(null);
+        setTurn('w');
+        setInCheck(freshPz.isInCheck());
+        selectedSqRef.current = null;
+        legalTargetsRef.current = [];
+        sceneRef.current?.clearCapturedTray();
+        sceneRef.current?.showHint(null, null);
+        sceneRef.current?.setSelectionAndLegalMoves(null, []);
+        sceneRef.current?.syncBoardGrid(freshPz.getBoardGrid(), {
+          checkSquare: freshPz.getCheckSquare(),
+          totalInitialPieces: freshPz.getTotalInitialPieces(),
+        });
+        setPhase('PLAYING');
+        phaseRef.current = 'PLAYING';
+        return;
+      }
+
+      if (activeCfg.mode !== 'boss') {
+        setActiveBoss(null);
+      }
+      setActivePuzzle(null);
+      matchRewardedRef.current = false;
+      setMatchReward(null);
 
       const chosenSide: Color =
         activeCfg.mode === 'local'
@@ -775,12 +1123,15 @@ export default function App() {
       sceneRef.current?.clearCapturedTray();
       sceneRef.current?.showHint(null, null);
       sceneRef.current?.setBoardTheme(activeCfg.boardTheme);
+      sceneRef.current?.setPieceSkin(profileRef.current.equippedPieceSkin);
       sceneRef.current?.syncBoardGrid(freshSession.getBoardGrid(), {
         totalInitialPieces: freshSession.getTotalInitialPieces(),
       });
 
       const startPreset: CameraPreset =
-        activeCfg.mode === 'ai' && chosenSide === 'b' ? 'black' : 'classic';
+        (activeCfg.mode === 'ai' || activeCfg.mode === 'boss') && chosenSide === 'b'
+          ? 'black'
+          : 'classic';
       setCameraPreset(startPreset);
       sceneRef.current?.setCameraPreset(startPreset);
 
@@ -797,11 +1148,93 @@ export default function App() {
         sceneRef.current?.setSelectionAndLegalMoves(null, []);
       }
 
-      if (activeCfg.mode === 'ai' && firstTurn !== chosenSide) {
+      if ((activeCfg.mode === 'ai' || activeCfg.mode === 'boss') && firstTurn !== chosenSide) {
         scheduleAITurnIfNeeded();
       }
     },
     [clearTimers, scheduleAITurnIfNeeded]
+  );
+
+  const handleStartPuzzle = useCallback(
+    (puzzle: ChessPuzzleDef) => {
+      clearTimers();
+      setHubOpen(false);
+      setActiveBoss(null);
+      setActivePuzzle(puzzle);
+      activePuzzleRef.current = puzzle;
+      setPuzzleStep(0);
+      puzzleStepRef.current = 0;
+      setPuzzleFeedback(null);
+      matchRewardedRef.current = false;
+      setMatchReward(null);
+
+      const puzzleCfg: UnifiedGameConfig = {
+        ...configRef.current,
+        gameId: 'chess',
+        mode: 'puzzle',
+        difficulty: 'grandmaster',
+        playerSide: 'w',
+        timeControl: 'untimed',
+      };
+      setConfig(puzzleCfg);
+      configRef.current = puzzleCfg;
+
+      const freshPz = new BoardGameSession('chess', {
+        gameId: 'chess',
+        fen: puzzle.fen,
+        turn: 'w',
+      });
+      sessionRef.current = freshPz;
+
+      setHumanSide('w');
+      humanSideRef.current = 'w';
+      setTurn('w');
+      setInCheck(freshPz.isInCheck());
+      setIsChainJump(false);
+      setPassNotice(null);
+      setIsAIThinking(false);
+      setMoves([]);
+      setPendingPromo(null);
+      setGameOver(null);
+      selectedSqRef.current = null;
+      legalTargetsRef.current = [];
+
+      sceneRef.current?.clearCapturedTray();
+      sceneRef.current?.showHint(null, null);
+      sceneRef.current?.setSelectionAndLegalMoves(null, []);
+      sceneRef.current?.setBoardTheme(puzzleCfg.boardTheme);
+      sceneRef.current?.setPieceSkin(profileRef.current.equippedPieceSkin);
+      sceneRef.current?.syncBoardGrid(freshPz.getBoardGrid(), {
+        checkSquare: freshPz.getCheckSquare(),
+        totalInitialPieces: freshPz.getTotalInitialPieces(),
+      });
+      setCameraPreset('classic');
+      sceneRef.current?.setCameraPreset('classic');
+      setPhase('PLAYING');
+      phaseRef.current = 'PLAYING';
+      soundEngine.playSelect();
+    },
+    [clearTimers]
+  );
+
+  const handleStartBoss = useCallback(
+    (boss: BossOpponentDef) => {
+      setHubOpen(false);
+      setActiveBoss(boss);
+      activeBossRef.current = boss;
+      const bossCfg: UnifiedGameConfig = {
+        ...configRef.current,
+        gameId: boss.gameId,
+        mode: 'boss',
+        difficulty: boss.difficulty,
+        playerSide: 'w',
+        timeControl: 'rapid10',
+      };
+      setConfig(bossCfg);
+      configRef.current = bossCfg;
+      startNewGame(bossCfg);
+    },
+    [startNewGame]
   );
 
   const handleCreateOnlineRoom = useCallback(async () => {
@@ -839,6 +1272,10 @@ export default function App() {
     const saved = loadSavedMatch();
     if (!saved) return;
     clearTimers();
+    matchRewardedRef.current = false;
+    setMatchReward(null);
+    setActiveBoss(null);
+    setActivePuzzle(null);
 
     const loaded = new BoardGameSession(saved.session.gameId, saved.session);
     sessionRef.current = loaded;
@@ -858,6 +1295,7 @@ export default function App() {
     sceneRef.current?.clearCapturedTray();
     sceneRef.current?.showHint(null, null);
     sceneRef.current?.setBoardTheme(saved.config.boardTheme);
+    sceneRef.current?.setPieceSkin(profileRef.current.equippedPieceSkin);
     const last = saved.moves[saved.moves.length - 1];
     sceneRef.current?.syncBoardGrid(loaded.getBoardGrid(), {
       animateMove: false,
@@ -888,7 +1326,10 @@ export default function App() {
       sceneRef.current?.setSelectionAndLegalMoves(null, []);
     }
 
-    if (saved.config.mode === 'ai' && loaded.getTurn() !== saved.humanSide) {
+    if (
+      (saved.config.mode === 'ai' || saved.config.mode === 'boss') &&
+      loaded.getTurn() !== saved.humanSide
+    ) {
       scheduleAITurnIfNeeded();
     }
   }, [clearTimers, refreshOthelloLegalMarkers, scheduleAITurnIfNeeded]);
@@ -930,7 +1371,7 @@ export default function App() {
   };
 
   const handleUndo = () => {
-    if (config.mode === 'online') return;
+    if (config.mode === 'online' || config.mode === 'puzzle') return;
     if (phase !== 'PLAYING' || isAIThinking) return;
     const session = sessionRef.current;
     if (!session.canUndo()) return;
@@ -938,7 +1379,10 @@ export default function App() {
     clearTimers();
     sceneRef.current?.showHint(null, null);
 
-    const undonePlies = session.undo(humanSide, config.mode === 'ai');
+    const undonePlies = session.undo(
+      humanSide,
+      config.mode === 'ai' || config.mode === 'boss'
+    );
     if (undonePlies <= 0) return;
 
     setMoves((prev) => {
@@ -986,6 +1430,14 @@ export default function App() {
   const handleHint = () => {
     if (config.mode === 'online') return;
     if (phase !== 'PLAYING' || isAIThinking) return;
+    if (config.mode === 'puzzle' && activePuzzle) {
+      const step = activePuzzle.solutionLine[puzzleStep];
+      if (step) {
+        sceneRef.current?.showHint(step.from, step.to);
+        soundEngine.playSelect();
+      }
+      return;
+    }
     const hint = sessionRef.current.getHintMove();
     if (!hint) return;
     sceneRef.current?.showHint(hint.from, hint.to);
@@ -1004,11 +1456,12 @@ export default function App() {
     }
     clearTimers();
     clearSelection();
-    const loser = config.mode === 'ai' ? humanSide : turn;
+    const loser = config.mode === 'ai' || config.mode === 'boss' ? humanSide : turn;
     const winner: Color = loser === 'w' ? 'b' : 'w';
     soundEngine.playCheckmate(false);
     localStorage.removeItem(STORAGE_KEY);
     setSavedMatch(null);
+    finalizeMatchProgression(winner, moves.length);
     setGameOver({
       winner,
       reasonTitle: 'ยอมแพ้ (Resignation)',
@@ -1032,7 +1485,17 @@ export default function App() {
       }
     }
 
-    const fresh = new BoardGameSession(config.gameId);
+    const restoreMode =
+      config.mode === 'boss' || config.mode === 'puzzle' ? 'ai' : config.mode;
+    const freshCfg: UnifiedGameConfig = { ...config, mode: restoreMode };
+    setConfig(freshCfg);
+    configRef.current = freshCfg;
+    setActiveBoss(null);
+    setActivePuzzle(null);
+    setPuzzleFeedback(null);
+    setMatchReward(null);
+
+    const fresh = new BoardGameSession(freshCfg.gameId);
     sessionRef.current = fresh;
     selectedSqRef.current = null;
     legalTargetsRef.current = [];
@@ -1082,6 +1545,16 @@ export default function App() {
   const handleBoardTheme = (theme: BoardTheme) => {
     setConfig((prev) => ({ ...prev, boardTheme: theme }));
     sceneRef.current?.setBoardTheme(theme);
+    if (profileRef.current.unlockedSkins.includes(`board:${theme}`)) {
+      const updated: PlayerProfile = {
+        ...profileRef.current,
+        equippedBoardTheme: theme,
+        updatedAtMs: Date.now(),
+      };
+      setProfile(updated);
+      profileRef.current = updated;
+      void persistCloudProfile(updated);
+    }
   };
 
   const handleToggleMute = () => {
@@ -1089,6 +1562,116 @@ export default function App() {
     setMuted(next);
     soundEngine.setMuted(next);
   };
+
+  // Hub & Auth Actions
+  const handleSignInGoogle = async () => {
+    setAuthBusy(true);
+    try {
+      await signInWithGooglePopup();
+    } catch (err) {
+      console.warn('Google sign-in cancelled or failed:', err);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setAuthBusy(true);
+    try {
+      await signOutAccount();
+      const guest = createDefaultProfile();
+      saveLocalProfile(guest);
+      setProfile(guest);
+      profileRef.current = guest;
+      setRecentMatches(loadLocalMatches());
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleOpenHub = (tab: HubTabId) => {
+    setHubTab(tab);
+    setHubOpen(true);
+    if (tab === 'profile') {
+      void fetchTopLeaderboard().then(setLeaderboard);
+      if (isSignedIn) {
+        void fetchUserMatches(profileRef.current.uid).then(setRecentMatches);
+      }
+    }
+  };
+
+  const handleClaimQuest = (questId: string) => {
+    const updated = claimQuestReward(profileRef.current, questId);
+    if (!updated) return;
+    soundEngine.playCastle();
+    setProfile(updated);
+    profileRef.current = updated;
+    void persistCloudProfile(updated);
+  };
+
+  const handleBuyOrEquipSkin = (skinKey: string) => {
+    const updated = buyAndEquipSkin(profileRef.current, skinKey);
+    if (!updated) return;
+    soundEngine.playSelect();
+    setProfile(updated);
+    profileRef.current = updated;
+    setConfig((prev) => ({ ...prev, boardTheme: updated.equippedBoardTheme }));
+    sceneRef.current?.setBoardTheme(updated.equippedBoardTheme);
+    sceneRef.current?.setPieceSkin(updated.equippedPieceSkin);
+    void persistCloudProfile(updated);
+  };
+
+  const handleUnlockSeasonPass = (coinCost: number) => {
+    const updated = activateRoyalSeasonPass(profileRef.current, coinCost);
+    if (!updated) return;
+    soundEngine.playCheckmate(true);
+    setProfile(updated);
+    profileRef.current = updated;
+    void persistCloudProfile(updated);
+  };
+
+  const handleClaimBonusCoinsDemo = (coins: number) => {
+    const updated: PlayerProfile = {
+      ...profileRef.current,
+      coins: profileRef.current.coins + coins,
+      updatedAtMs: Date.now(),
+    };
+    soundEngine.playSelect();
+    setProfile(updated);
+    profileRef.current = updated;
+    void persistCloudProfile(updated);
+  };
+
+  const handleUpdateDisplayName = (raw: string) => {
+    const cleaned = sanitizeDisplayName(raw);
+    const updated: PlayerProfile = {
+      ...profileRef.current,
+      displayName: cleaned,
+      updatedAtMs: Date.now(),
+    };
+    setPlayerName(cleaned);
+    setProfile(updated);
+    profileRef.current = updated;
+    void persistCloudProfile(updated);
+  };
+
+  const handleEquipTitle = (title: string) => {
+    const updated: PlayerProfile = {
+      ...profileRef.current,
+      equippedTitle: title.slice(0, 40),
+      updatedAtMs: Date.now(),
+    };
+    setProfile(updated);
+    profileRef.current = updated;
+    void persistCloudProfile(updated);
+  };
+
+  const readyQuestsCount = useMemo(() => {
+    return DAILY_QUESTS.filter((q) => {
+      if (profile.claimedQuests.includes(q.id)) return false;
+      return getQuestProgressValue(profile, q.id) >= q.target;
+    }).length;
+  }, [profile]);
 
   const scoreSummary = useMemo(
     () => sessionRef.current.getScoreSummary(moves),
@@ -1121,6 +1704,10 @@ export default function App() {
       {phase === 'TITLE' && (
         <TitleOverlay
           config={config}
+          profile={profile}
+          isSignedIn={isSignedIn}
+          authBusy={authBusy}
+          readyQuestsCount={readyQuestsCount}
           hasSavedMatch={Boolean(savedMatch)}
           savedGameName={savedGameName}
           savedMovesCount={savedMatch?.moves.length ?? 0}
@@ -1134,6 +1721,9 @@ export default function App() {
           onCreateOnlineRoom={handleCreateOnlineRoom}
           onJoinOnlineRoom={handleJoinOnlineRoom}
           onCopyAppLink={() => copyShareUrl(false)}
+          onOpenHub={handleOpenHub}
+          onSignInGoogle={handleSignInGoogle}
+          onSignOut={handleSignOut}
         />
       )}
 
@@ -1148,15 +1738,20 @@ export default function App() {
           mode={config.mode}
           humanSide={humanSide}
           clocks={clocks}
-          isTimed={isTimed}
+          isTimed={isTimed && config.mode !== 'puzzle'}
           capturedByWhite={scoreSummary.capturedByWhite}
           capturedByBlack={scoreSummary.capturedByBlack}
           materialDiff={scoreSummary.materialDiff}
           pieceCounts={scoreSummary.counts}
           moves={moves}
-          canUndo={moves.length > 0 && phase === 'PLAYING'}
+          canUndo={moves.length > 0 && phase === 'PLAYING' && config.mode !== 'puzzle'}
           cameraPreset={cameraPreset}
           boardTheme={config.boardTheme}
+          unlockedSkins={profile.unlockedSkins}
+          activeBoss={activeBoss}
+          activePuzzle={activePuzzle}
+          puzzleStep={puzzleStep}
+          puzzleFeedback={puzzleFeedback}
           muted={muted}
           dockCollapsed={dockCollapsed}
           onlineSnapshot={onlineSnapshot}
@@ -1184,6 +1779,10 @@ export default function App() {
       {phase === 'GAME_OVER' && gameOver && (
         <GameOverModal
           result={gameOver}
+          gameId={config.gameId}
+          playerSide={humanSide}
+          moves={moves}
+          rewardSummary={matchReward}
           isOnline={config.mode === 'online'}
           yourRole={onlineSnapshot?.yourRole}
           rematchVotes={onlineSnapshot?.rematchVotes}
@@ -1192,6 +1791,26 @@ export default function App() {
           onBackToMenu={handleBackToMenu}
         />
       )}
+
+      <PlatformPanels
+        open={hubOpen}
+        activeTab={hubTab}
+        profile={profile}
+        isSignedIn={isSignedIn}
+        leaderboard={leaderboard}
+        recentMatches={recentMatches}
+        solvedPuzzleIds={solvedPuzzleIds}
+        onClose={() => setHubOpen(false)}
+        onChangeTab={handleOpenHub}
+        onClaimQuest={handleClaimQuest}
+        onBuyOrEquipSkin={handleBuyOrEquipSkin}
+        onUnlockSeasonPass={handleUnlockSeasonPass}
+        onClaimBonusCoinsDemo={handleClaimBonusCoinsDemo}
+        onStartPuzzle={handleStartPuzzle}
+        onStartBoss={handleStartBoss}
+        onUpdateDisplayName={handleUpdateDisplayName}
+        onEquipTitle={handleEquipTitle}
+      />
     </div>
   );
 }

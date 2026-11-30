@@ -1,0 +1,261 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Player progression, rank rating, XP, Royal Coins, equipped cosmetics, and daily quest progress.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "equippedTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "rating": {
+          "type": "integer"
+        },
+        "xp": {
+          "type": "integer"
+        },
+        "level": {
+          "type": "integer"
+        },
+        "coins": {
+          "type": "integer"
+        },
+        "seasonXp": {
+          "type": "integer"
+        },
+        "seasonPassOwned": {
+          "type": "boolean"
+        },
+        "wins": {
+          "type": "integer"
+        },
+        "losses": {
+          "type": "integer"
+        },
+        "draws": {
+          "type": "integer"
+        },
+        "gamesPlayed": {
+          "type": "integer"
+        },
+        "winStreak": {
+          "type": "integer"
+        },
+        "puzzlesSolved": {
+          "type": "integer"
+        },
+        "equippedBoardTheme": {
+          "type": "string",
+          "enum": ["walnut", "marble", "emerald", "royal_gold", "dark_kingdom", "frozen_empire"]
+        },
+        "equippedPieceSkin": {
+          "type": "string",
+          "enum": ["classic_staunton", "imperial_gold", "jade_dynasty", "crimson_king"]
+        },
+        "unlockedSkins": {
+          "type": "array",
+          "maxLength": 24
+        },
+        "unlockedAchievements": {
+          "type": "array",
+          "maxLength": 24
+        },
+        "claimedQuests": {
+          "type": "array",
+          "maxLength": 16
+        },
+        "dailyDate": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "dailyGames": {
+          "type": "integer"
+        },
+        "dailyWins": {
+          "type": "integer"
+        },
+        "dailyPuzzles": {
+          "type": "integer"
+        },
+        "dailyAiGames": {
+          "type": "integer"
+        },
+        "dailyOnlineGames": {
+          "type": "integer"
+        },
+        "firstWinDate": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "equippedTitle",
+        "rating",
+        "xp",
+        "level",
+        "coins",
+        "seasonXp",
+        "seasonPassOwned",
+        "wins",
+        "losses",
+        "draws",
+        "gamesPlayed",
+        "winStreak",
+        "puzzlesSolved",
+        "equippedBoardTheme",
+        "equippedPieceSkin",
+        "unlockedSkins",
+        "unlockedAchievements",
+        "claimedQuests",
+        "dailyDate",
+        "dailyGames",
+        "dailyWins",
+        "dailyPuzzles",
+        "dailyAiGames",
+        "dailyOnlineGames",
+        "firstWinDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public kingdom ranking entry without any personal identifiable information.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "equippedTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "rating": {
+          "type": "integer"
+        },
+        "level": {
+          "type": "integer"
+        },
+        "wins": {
+          "type": "integer"
+        },
+        "gamesPlayed": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "equippedTitle",
+        "rating",
+        "level",
+        "wins",
+        "gamesPlayed",
+        "updatedAt"
+      ]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Immutable player match history summary.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "gameId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["ai", "local", "online", "puzzle", "boss"]
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["win", "loss", "draw"]
+        },
+        "totalMoves": {
+          "type": "integer"
+        },
+        "ratingDelta": {
+          "type": "integer"
+        },
+        "xpEarned": {
+          "type": "integer"
+        },
+        "coinsEarned": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "gameId",
+        "mode",
+        "outcome",
+        "totalMoves",
+        "ratingDelta",
+        "xpEarned",
+        "coinsEarned",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner-scoped player profile and progression stats."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public kingdom leaderboard entries containing only non-PII display name, title, rank rating, and level."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Immutable match history records scoped to the owning player."
+    }
+  }
+}

@@ -29,6 +29,7 @@ import {
 } from '../types/boardGame.ts';
 import { BOARD_THEMES } from '../types/chess.ts';
 import type { OnlineConnectionStatus } from '../net/onlineClient.ts';
+import type { BossOpponentDef, ChessPuzzleDef } from '../types/progression.ts';
 import { ChessPieceIcon } from './ChessPieceIcon.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 
@@ -51,6 +52,11 @@ interface GameHUDProps {
   canUndo: boolean;
   cameraPreset: CameraPreset;
   boardTheme: BoardTheme;
+  unlockedSkins?: string[];
+  activeBoss?: BossOpponentDef | null;
+  activePuzzle?: ChessPuzzleDef | null;
+  puzzleStep?: number;
+  puzzleFeedback?: string | null;
   muted: boolean;
   dockCollapsed: boolean;
   onlineSnapshot?: OnlineRoomSnapshot | null;
@@ -92,6 +98,11 @@ export function GameHUD({
   canUndo,
   cameraPreset,
   boardTheme,
+  unlockedSkins,
+  activeBoss,
+  activePuzzle,
+  puzzleStep = 0,
+  puzzleFeedback,
   muted,
   dockCollapsed,
   onlineSnapshot,
@@ -128,21 +139,33 @@ export function GameHUD({
     ? `${onlineSnapshot!.players.w?.name ?? 'รอผู้เล่นขาว...'}${
         onlineSnapshot!.yourRole === 'w' ? ' (คุณ)' : ''
       }`
-    : mode === 'ai'
+    : mode === 'boss' && activeBoss
       ? humanSide === 'w'
         ? 'คุณ (ขาว)'
-        : 'AI (ขาว)'
-      : 'ผู้เล่นขาว';
+        : activeBoss.nameTh
+      : mode === 'ai'
+        ? humanSide === 'w'
+          ? 'คุณ (ขาว)'
+          : 'AI (ขาว)'
+        : mode === 'puzzle'
+          ? 'ผู้ท้าชิง (ขาว)'
+          : 'ผู้เล่นขาว';
 
   const blackLabel = isOnline
     ? `${onlineSnapshot!.players.b?.name ?? 'รอผู้เล่นดำ...'}${
         onlineSnapshot!.yourRole === 'b' ? ' (คุณ)' : ''
       }`
-    : mode === 'ai'
+    : mode === 'boss' && activeBoss
       ? humanSide === 'b'
         ? 'คุณ (ดำ)'
-        : 'AI (ดำ)'
-      : 'ผู้เล่นดำ';
+        : `${activeBoss.nameTh} (${activeBoss.ratingLabel})`
+      : mode === 'ai'
+        ? humanSide === 'b'
+          ? 'คุณ (ดำ)'
+          : 'AI (ดำ)'
+        : mode === 'puzzle'
+          ? 'ค่ายกลปริศนา (ดำ)'
+          : 'ผู้เล่นดำ';
 
   const waitingForOpponent =
     isOnline && (!onlineSnapshot?.players.w || !onlineSnapshot?.players.b);
@@ -321,6 +344,18 @@ export function GameHUD({
           )}
         </div>
 
+        {activePuzzle && (
+          <div className="px-3 py-2 rounded-lg bg-[#141c2b]/95 border border-[#38bdf8]/45 text-xs space-y-1">
+            <div className="font-bold text-[#93c5fd]">
+              โจทย์: {activePuzzle.titleTh} ({puzzleStep}/{activePuzzle.solutionLine.length} ตา)
+            </div>
+            <div className="text-[11px] text-[#b8b0a0]">{activePuzzle.hintTh}</div>
+            {puzzleFeedback && (
+              <div className="text-[11px] font-semibold text-[#fbbf24]">{puzzleFeedback}</div>
+            )}
+          </div>
+        )}
+
         {passNotice && (
           <div className="px-3 py-1.5 rounded-lg bg-[#1c2331]/95 border border-[#38bdf8]/45 text-xs text-[#93c5fd]">
             {passNotice}
@@ -455,26 +490,28 @@ export function GameHUD({
 
           {/* Board Material Swatches */}
           <div className="flex items-center gap-1.5" aria-label="เลือกพื้นผิวกระดาน">
-            {(Object.keys(BOARD_THEMES) as BoardTheme[]).map((key) => {
-              const t = BOARD_THEMES[key];
-              const active = boardTheme === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => onBoardTheme(key)}
-                  title={t.name}
-                  className={`w-6 h-6 rounded-lg overflow-hidden border transition-transform cursor-pointer ${
-                    active ? 'border-[#f5d27a] scale-110' : 'border-white/20 opacity-75 hover:opacity-100'
-                  }`}
-                >
-                  <span className="flex w-full h-full">
-                    <span className="w-1/2 h-full" style={{ backgroundColor: t.swatchLight }} />
-                    <span className="w-1/2 h-full" style={{ backgroundColor: t.swatchDark }} />
-                  </span>
-                </button>
-              );
-            })}
+            {(Object.keys(BOARD_THEMES) as BoardTheme[])
+              .filter((key) => !unlockedSkins || unlockedSkins.includes(`board:${key}`))
+              .map((key) => {
+                const t = BOARD_THEMES[key];
+                const active = boardTheme === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => onBoardTheme(key)}
+                    title={t.name}
+                    className={`w-6 h-6 rounded-lg overflow-hidden border transition-transform cursor-pointer ${
+                      active ? 'border-[#f5d27a] scale-110' : 'border-white/20 opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    <span className="flex w-full h-full">
+                      <span className="w-1/2 h-full" style={{ backgroundColor: t.swatchLight }} />
+                      <span className="w-1/2 h-full" style={{ backgroundColor: t.swatchDark }} />
+                    </span>
+                  </button>
+                );
+              })}
           </div>
 
           <div className="hidden sm:block w-px h-6 bg-white/10" />

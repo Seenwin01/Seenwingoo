@@ -1,0 +1,183 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidSkinList(arr) {
+      return arr is list
+        && arr.size() >= 1
+        && arr.size() <= 24
+        && arr[0] is string
+        && arr[0].size() <= 32;
+    }
+
+    function isValidOptionalTagList(arr, maxLen) {
+      return arr is list
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 40));
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'equippedTitle', 'rating', 'xp', 'level', 'coins',
+          'seasonXp', 'seasonPassOwned', 'wins', 'losses', 'draws', 'gamesPlayed',
+          'winStreak', 'puzzlesSolved', 'equippedBoardTheme', 'equippedPieceSkin',
+          'unlockedSkins', 'unlockedAchievements', 'claimedQuests', 'dailyDate',
+          'dailyGames', 'dailyWins', 'dailyPuzzles', 'dailyAiGames', 'dailyOnlineGames',
+          'firstWinDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'equippedTitle', 'rating', 'xp', 'level', 'coins',
+          'seasonXp', 'seasonPassOwned', 'wins', 'losses', 'draws', 'gamesPlayed',
+          'winStreak', 'puzzlesSolved', 'equippedBoardTheme', 'equippedPieceSkin',
+          'unlockedSkins', 'unlockedAchievements', 'claimedQuests', 'dailyDate',
+          'dailyGames', 'dailyWins', 'dailyPuzzles', 'dailyAiGames', 'dailyOnlineGames',
+          'firstWinDate', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 24
+        && data.equippedTitle is string && data.equippedTitle.size() >= 1 && data.equippedTitle.size() <= 40
+        && data.rating is int && data.rating >= 100 && data.rating <= 4000
+        && data.xp is int && data.xp >= 0 && data.xp <= 10000000
+        && data.level is int && data.level >= 1 && data.level <= 500
+        && data.coins is int && data.coins >= 0 && data.coins <= 10000000
+        && data.seasonXp is int && data.seasonXp >= 0 && data.seasonXp <= 1000000
+        && data.seasonPassOwned is bool
+        && data.wins is int && data.wins >= 0 && data.wins <= 1000000
+        && data.losses is int && data.losses >= 0 && data.losses <= 1000000
+        && data.draws is int && data.draws >= 0 && data.draws <= 1000000
+        && data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 3000000
+        && data.winStreak is int && data.winStreak >= 0 && data.winStreak <= 10000
+        && data.puzzlesSolved is int && data.puzzlesSolved >= 0 && data.puzzlesSolved <= 1000000
+        && data.equippedBoardTheme in ['walnut', 'marble', 'emerald', 'royal_gold', 'dark_kingdom', 'frozen_empire']
+        && data.equippedPieceSkin in ['classic_staunton', 'imperial_gold', 'jade_dynasty', 'crimson_king']
+        && isValidSkinList(data.unlockedSkins)
+        && isValidOptionalTagList(data.unlockedAchievements, 24)
+        && isValidOptionalTagList(data.claimedQuests, 16)
+        && data.dailyDate is string && data.dailyDate.size() <= 16
+        && data.dailyGames is int && data.dailyGames >= 0 && data.dailyGames <= 1000
+        && data.dailyWins is int && data.dailyWins >= 0 && data.dailyWins <= 1000
+        && data.dailyPuzzles is int && data.dailyPuzzles >= 0 && data.dailyPuzzles <= 1000
+        && data.dailyAiGames is int && data.dailyAiGames >= 0 && data.dailyAiGames <= 1000
+        && data.dailyOnlineGames is int && data.dailyOnlineGames >= 0 && data.dailyOnlineGames <= 1000
+        && data.firstWinDate is string && data.firstWinDate.size() <= 16
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'equippedTitle', 'rating', 'level', 'wins', 'gamesPlayed', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'equippedTitle', 'rating', 'level', 'wins', 'gamesPlayed', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 24
+        && data.equippedTitle is string && data.equippedTitle.size() >= 1 && data.equippedTitle.size() <= 40
+        && data.rating is int && data.rating >= 100 && data.rating <= 4000
+        && data.level is int && data.level >= 1 && data.level <= 500
+        && data.wins is int && data.wins >= 0 && data.wins <= 1000000
+        && data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 3000000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMatchRecord(data) {
+      return data.keys().hasAll(['uid', 'gameId', 'mode', 'outcome', 'totalMoves', 'ratingDelta', 'xpEarned', 'coinsEarned', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'gameId', 'mode', 'outcome', 'totalMoves', 'ratingDelta', 'xpEarned', 'coinsEarned', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.gameId is string && data.gameId.size() >= 1 && data.gameId.size() <= 24
+        && data.mode in ['ai', 'local', 'online', 'puzzle', 'boss']
+        && data.outcome in ['win', 'loss', 'draw']
+        && data.totalMoves is int && data.totalMoves >= 0 && data.totalMoves <= 2000
+        && data.ratingDelta is int && data.ratingDelta >= -100 && data.ratingDelta <= 100
+        && data.xpEarned is int && data.xpEarned >= 0 && data.xpEarned <= 2000
+        && data.coinsEarned is int && data.coinsEarned >= 0 && data.coinsEarned <= 2000
+        && data.createdAt is timestamp;
+    }
+
+    // 4. Collection Rules
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'equippedTitle', 'rating', 'xp', 'level', 'coins',
+          'seasonXp', 'seasonPassOwned', 'wins', 'losses', 'draws', 'gamesPlayed',
+          'winStreak', 'puzzlesSolved', 'equippedBoardTheme', 'equippedPieceSkin',
+          'unlockedSkins', 'unlockedAchievements', 'claimedQuests', 'dailyDate',
+          'dailyGames', 'dailyWins', 'dailyPuzzles', 'dailyAiGames', 'dailyOnlineGames',
+          'firstWinDate', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /leaderboard/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if resource.data.rating is int;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidLeaderboardEntry(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidLeaderboardEntry(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'equippedTitle', 'rating', 'level', 'wins', 'gamesPlayed', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /matches/{matchId} {
+      allow get: if isValidId(matchId) && isSignedIn() && existing().uid == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isValidId(matchId)
+        && isSignedIn()
+        && isValidMatchRecord(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+  }
+}

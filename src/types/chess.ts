@@ -4,7 +4,18 @@ export type GamePhase = 'TITLE' | 'PLAYING' | 'GAME_OVER';
 export type GameMode = 'ai' | 'local';
 export type AIDifficulty = 'beginner' | 'intermediate' | 'grandmaster';
 export type PlayerSideChoice = 'w' | 'b' | 'random';
-export type BoardTheme = 'walnut' | 'marble' | 'emerald';
+export type BoardTheme =
+  | 'walnut'
+  | 'marble'
+  | 'emerald'
+  | 'royal_gold'
+  | 'dark_kingdom'
+  | 'frozen_empire';
+export type PieceSkinId =
+  | 'classic_staunton'
+  | 'imperial_gold'
+  | 'jade_dynasty'
+  | 'crimson_king';
 export type CameraPreset = 'classic' | 'top' | 'white' | 'black' | 'orbit';
 export type TimeControlKey = 'untimed' | 'blitz5' | 'rapid10' | 'classical15';
 
@@ -80,6 +91,21 @@ export const BOARD_THEMES: Record<
     name: 'มรกตทัวร์นาเมนต์',
     swatchLight: '#e3dac4',
     swatchDark: '#1c4d3a',
+  },
+  royal_gold: {
+    name: 'ราชวังทองคำ',
+    swatchLight: '#f2dea3',
+    swatchDark: '#5f4318',
+  },
+  dark_kingdom: {
+    name: 'อาณาจักรออบซิเดียน',
+    swatchLight: '#494e5a',
+    swatchDark: '#14171f',
+  },
+  frozen_empire: {
+    name: 'จักรวรรดิเหมันต์',
+    swatchLight: '#dbeeff',
+    swatchDark: '#1f4e79',
   },
 };
 

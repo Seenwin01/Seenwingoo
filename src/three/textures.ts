@@ -134,6 +134,20 @@ export function createBoardTextures(maxAnisotropy: number) {
   const emeraldLightTex = mkTex(createWoodCanvas('#e7dec9', '#d2c6ab', '#bcae90', 811));
   const emeraldDarkTex = mkTex(createWoodCanvas('#184836', '#0e2e22', '#26614a', 919));
 
+  const royalGoldLightTex = mkTex(createMarbleCanvas('#f5e6bd', '#e5c77e', '#fff6dc', 1013));
+  const royalGoldDarkTex = mkTex(createMarbleCanvas('#654516', '#8a6220', '#e3b95c', 1109));
+
+  const obsidianLightTex = mkTex(createMarbleCanvas('#4b515e', '#656d7d', '#8e97a8', 1201));
+  const obsidianDarkTex = mkTex(createMarbleCanvas('#14171f', '#212633', '#3b4254', 1307));
+
+  const frozenLightTex = mkTex(createMarbleCanvas('#e0f0ff', '#bad8f5', '#ffffff', 1409));
+  const frozenDarkTex = mkTex(createMarbleCanvas('#1d4b75', '#2c689e', '#8ec5f7', 1511));
+
+  const jadeLightTex = mkTex(createMarbleCanvas('#dff2e8', '#b7dec9', '#f5fff9', 1607));
+  const jadeDarkTex = mkTex(createMarbleCanvas('#16543d', '#247858', '#68b895', 1709));
+  const crimsonPieceTex = mkTex(createMarbleCanvas('#b82838', '#df5262', '#70121e', 1811));
+  const goldMetalTex = mkTex(createMarbleCanvas('#f2cd6d', '#ffe7a3', '#bd8f2c', 1907));
+
   return {
     mapleTex,
     walnutTex,
@@ -144,6 +158,16 @@ export function createBoardTextures(maxAnisotropy: number) {
     blackMarbleTex,
     emeraldLightTex,
     emeraldDarkTex,
+    royalGoldLightTex,
+    royalGoldDarkTex,
+    obsidianLightTex,
+    obsidianDarkTex,
+    frozenLightTex,
+    frozenDarkTex,
+    jadeLightTex,
+    jadeDarkTex,
+    crimsonPieceTex,
+    goldMetalTex,
   };
 }
 

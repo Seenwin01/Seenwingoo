@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { Chess, Color, Square } from 'chess.js';
-import type { BoardTheme, CameraPreset } from '../types/chess';
+import type { BoardTheme, CameraPreset, PieceSkinId } from '../types/chess';
 import type {
   BoardGrid,
   UnifiedBoardSyncOptions,
@@ -192,7 +192,12 @@ export class ChessSceneController {
   private disposableGeometries: THREE.BufferGeometry[] = [];
   private disposableTextures: THREE.Texture[] = [];
 
-  constructor(container: HTMLElement, callbacks: ChessSceneCallbacks, initialTheme: BoardTheme) {
+  constructor(
+    container: HTMLElement,
+    callbacks: ChessSceneCallbacks,
+    initialTheme: BoardTheme,
+    initialPieceSkin: PieceSkinId = 'classic_staunton'
+  ) {
     this.container = container;
     this.callbacks = callbacks;
 
@@ -330,6 +335,7 @@ export class ChessSceneController {
     // 8. Build Table, Board, Overlays & Effects
     this.buildEnvironmentAndBoard(maxAniso);
     this.setBoardTheme(initialTheme);
+    this.setPieceSkin(initialPieceSkin);
     this.scene.add(this.piecesGroup);
 
     const {
@@ -755,23 +761,129 @@ export class ChessSceneController {
       this.darkTileMat.map = this.boardTextures.walnutTex;
       this.lightTileMat.roughness = 0.38;
       this.darkTileMat.roughness = 0.34;
+      this.lightTileMat.metalness = 0.04;
+      this.darkTileMat.metalness = 0.06;
       this.frameMat.color.setHex(0xffffff);
+      this.brassMat.color.setHex(0xd4af53);
     } else if (theme === 'marble') {
       this.lightTileMat.map = this.boardTextures.whiteMarbleTex;
       this.darkTileMat.map = this.boardTextures.blackMarbleTex;
       this.lightTileMat.roughness = 0.16;
       this.darkTileMat.roughness = 0.14;
+      this.lightTileMat.metalness = 0.06;
+      this.darkTileMat.metalness = 0.08;
       this.frameMat.color.setHex(0x8c847c);
+      this.brassMat.color.setHex(0xd8c390);
+    } else if (theme === 'royal_gold') {
+      this.lightTileMat.map = this.boardTextures.royalGoldLightTex;
+      this.darkTileMat.map = this.boardTextures.royalGoldDarkTex;
+      this.lightTileMat.roughness = 0.22;
+      this.darkTileMat.roughness = 0.24;
+      this.lightTileMat.metalness = 0.18;
+      this.darkTileMat.metalness = 0.42;
+      this.frameMat.color.setHex(0x7c5a24);
+      this.brassMat.color.setHex(0xf6cf68);
+    } else if (theme === 'dark_kingdom') {
+      this.lightTileMat.map = this.boardTextures.obsidianLightTex;
+      this.darkTileMat.map = this.boardTextures.obsidianDarkTex;
+      this.lightTileMat.roughness = 0.24;
+      this.darkTileMat.roughness = 0.18;
+      this.lightTileMat.metalness = 0.28;
+      this.darkTileMat.metalness = 0.34;
+      this.frameMat.color.setHex(0x2d313d);
+      this.brassMat.color.setHex(0xa8b4c7);
+    } else if (theme === 'frozen_empire') {
+      this.lightTileMat.map = this.boardTextures.frozenLightTex;
+      this.darkTileMat.map = this.boardTextures.frozenDarkTex;
+      this.lightTileMat.roughness = 0.12;
+      this.darkTileMat.roughness = 0.16;
+      this.lightTileMat.metalness = 0.12;
+      this.darkTileMat.metalness = 0.22;
+      this.frameMat.color.setHex(0x3b658f);
+      this.brassMat.color.setHex(0xbde2ff);
     } else {
       this.lightTileMat.map = this.boardTextures.emeraldLightTex;
       this.darkTileMat.map = this.boardTextures.emeraldDarkTex;
       this.lightTileMat.roughness = 0.35;
       this.darkTileMat.roughness = 0.3;
+      this.lightTileMat.metalness = 0.04;
+      this.darkTileMat.metalness = 0.06;
       this.frameMat.color.setHex(0xc9b496);
+      this.brassMat.color.setHex(0xd4af53);
     }
     this.lightTileMat.needsUpdate = true;
     this.darkTileMat.needsUpdate = true;
     this.frameMat.needsUpdate = true;
+    this.brassMat.needsUpdate = true;
+  }
+
+  public setPieceSkin(skin: PieceSkinId) {
+    if (skin === 'imperial_gold') {
+      this.pieceMaterials.lightBody.color.setHex(0xffdf80);
+      this.pieceMaterials.lightBody.map = this.boardTextures.goldMetalTex;
+      this.pieceMaterials.lightBody.roughness = 0.18;
+      this.pieceMaterials.lightBody.metalness = 0.85;
+      this.pieceMaterials.lightBody.clearcoat = 0.45;
+
+      this.pieceMaterials.darkBody.color.setHex(0x8896ab);
+      this.pieceMaterials.darkBody.map = this.boardTextures.obsidianLightTex;
+      this.pieceMaterials.darkBody.roughness = 0.22;
+      this.pieceMaterials.darkBody.metalness = 0.82;
+      this.pieceMaterials.darkBody.clearcoat = 0.4;
+
+      this.pieceMaterials.goldAccent.color.setHex(0xfbe18d);
+      this.pieceMaterials.feltBase.color.setHex(0x521721);
+    } else if (skin === 'jade_dynasty') {
+      this.pieceMaterials.lightBody.color.setHex(0xeaf8f0);
+      this.pieceMaterials.lightBody.map = this.boardTextures.jadeLightTex;
+      this.pieceMaterials.lightBody.roughness = 0.16;
+      this.pieceMaterials.lightBody.metalness = 0.08;
+      this.pieceMaterials.lightBody.clearcoat = 0.82;
+
+      this.pieceMaterials.darkBody.color.setHex(0x287856);
+      this.pieceMaterials.darkBody.map = this.boardTextures.jadeDarkTex;
+      this.pieceMaterials.darkBody.roughness = 0.15;
+      this.pieceMaterials.darkBody.metalness = 0.1;
+      this.pieceMaterials.darkBody.clearcoat = 0.85;
+
+      this.pieceMaterials.goldAccent.color.setHex(0xe8c468);
+      this.pieceMaterials.feltBase.color.setHex(0x133827);
+    } else if (skin === 'crimson_king') {
+      this.pieceMaterials.lightBody.color.setHex(0xdf4554);
+      this.pieceMaterials.lightBody.map = this.boardTextures.crimsonPieceTex;
+      this.pieceMaterials.lightBody.roughness = 0.19;
+      this.pieceMaterials.lightBody.metalness = 0.28;
+      this.pieceMaterials.lightBody.clearcoat = 0.78;
+
+      this.pieceMaterials.darkBody.color.setHex(0x222630);
+      this.pieceMaterials.darkBody.map = this.boardTextures.obsidianDarkTex;
+      this.pieceMaterials.darkBody.roughness = 0.2;
+      this.pieceMaterials.darkBody.metalness = 0.42;
+      this.pieceMaterials.darkBody.clearcoat = 0.72;
+
+      this.pieceMaterials.goldAccent.color.setHex(0xf4be52);
+      this.pieceMaterials.feltBase.color.setHex(0x3a0f18);
+    } else {
+      // classic_staunton
+      this.pieceMaterials.lightBody.color.setHex(0xf6eedb);
+      this.pieceMaterials.lightBody.map = this.boardTextures.ivoryPieceTex;
+      this.pieceMaterials.lightBody.roughness = 0.28;
+      this.pieceMaterials.lightBody.metalness = 0.02;
+      this.pieceMaterials.lightBody.clearcoat = 0.55;
+
+      this.pieceMaterials.darkBody.color.setHex(0x352c28);
+      this.pieceMaterials.darkBody.map = this.boardTextures.ebonyPieceTex;
+      this.pieceMaterials.darkBody.roughness = 0.25;
+      this.pieceMaterials.darkBody.metalness = 0.05;
+      this.pieceMaterials.darkBody.clearcoat = 0.62;
+
+      this.pieceMaterials.goldAccent.color.setHex(0xd6b15c);
+      this.pieceMaterials.feltBase.color.setHex(0x16422c);
+    }
+    this.pieceMaterials.lightBody.needsUpdate = true;
+    this.pieceMaterials.darkBody.needsUpdate = true;
+    this.pieceMaterials.goldAccent.needsUpdate = true;
+    this.pieceMaterials.feltBase.needsUpdate = true;
   }
 
   public setCameraPreset(preset: CameraPreset) {

@@ -4,6 +4,7 @@ import type {
   AIDifficulty,
   BoardTheme,
   CameraPreset,
+  PieceSkinId,
   PlayerSideChoice,
   TimeControlKey,
 } from './chess.ts';
@@ -20,7 +21,7 @@ export type GameId =
   | 'breakthrough'
   | 'loa';
 
-export type ExtendedGameMode = 'ai' | 'local' | 'online';
+export type ExtendedGameMode = 'ai' | 'local' | 'online' | 'boss' | 'puzzle';
 
 export type UnifiedPieceCode =
   | PieceSymbol // chess, chess960, antichess, breakthrough (p): p, r, n, b, q, k
@@ -278,6 +279,7 @@ export type {
   AIDifficulty,
   BoardTheme,
   CameraPreset,
+  PieceSkinId,
   PlayerSideChoice,
   TimeControlKey,
 };

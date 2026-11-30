@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { GoogleGenAI, Type } from '@google/genai';
 import type { Color, PieceSymbol, Square } from 'chess.js';
 import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -244,17 +245,154 @@ function listOpenRooms(): OnlineRoomSummary[] {
   return list.slice(0, 30);
 }
 
+const aiCoachRateLimits = new Map<string, { windowStart: number; count: number }>();
+
+function checkAiCoachRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = aiCoachRateLimits.get(ip);
+  if (!entry || now - entry.windowStart > 60_000) {
+    aiCoachRateLimits.set(ip, { windowStart: now, count: 1 });
+    return true;
+  }
+  if (entry.count >= 12) return false;
+  entry.count++;
+  return true;
+}
+
 async function bootstrap() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '16kb' }));
+  app.use(express.json({ limit: '32kb' }));
+
+  const geminiApiKey = process.env.GEMINI_API_KEY;
+  const geminiClient = geminiApiKey
+    ? new GoogleGenAI({
+        apiKey: geminiApiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      })
+    : null;
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, rooms: rooms.size });
+    res.json({ ok: true, rooms: rooms.size, aiCoachReady: Boolean(geminiClient) });
   });
 
   app.get('/api/rooms', (_req, res) => {
     res.json({ rooms: listOpenRooms() });
+  });
+
+  app.post('/api/ai-coach', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkAiCoachRateLimit(clientIp)) {
+      res.status(429).json({ error: 'เรียกใช้ AI Coach ถี่เกินไป กรุณารอสักครู่แล้วลองใหม่' });
+      return;
+    }
+
+    if (!geminiClient) {
+      res.status(503).json({
+        error: 'ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์สำหรับวิเคราะห์เกมด้วย AI Coach',
+      });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown> | undefined;
+    if (!body || typeof body !== 'object') {
+      res.status(400).json({ error: 'รูปแบบคำขอไม่ถูกต้อง' });
+      return;
+    }
+
+    const gameId = isValidGameId(body.gameId) ? body.gameId : 'chess';
+    const outcome =
+      body.outcome === 'win' || body.outcome === 'loss' || body.outcome === 'draw'
+        ? body.outcome
+        : 'draw';
+    const playerSide = body.playerSide === 'b' ? 'b' : 'w';
+    const totalMoves =
+      typeof body.totalMoves === 'number' && Number.isFinite(body.totalMoves)
+        ? Math.max(0, Math.min(500, Math.round(body.totalMoves)))
+        : 0;
+
+    const rawMoves = Array.isArray(body.moves) ? body.moves : [];
+    const cleanedMoves = rawMoves
+      .slice(0, 160)
+      .filter((m): m is string => typeof m === 'string')
+      .map((m) => m.replace(/[\u0000-\u001F\u007F<>]/g, '').trim().slice(0, 24))
+      .filter(Boolean);
+
+    const gameMeta = GAME_CATALOG[gameId];
+    const outcomeText = outcome === 'win' ? 'ชนะ' : outcome === 'loss' ? 'แพ้' : 'เสมอ';
+    const sideText = playerSide === 'w' ? 'ฝ่ายขาว' : 'ฝ่ายดำ';
+    const moveNotationText =
+      cleanedMoves.length > 0 ? cleanedMoves.join(' ') : 'จบเกมก่อนเดินหมากมากพอ';
+
+    try {
+      const response = await geminiClient.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          `ข้อมูลกระดานล่าสุด:`,
+          `- เกม: ${gameMeta.nameTh} (${gameMeta.subtitleTh})`,
+          `- ฝั่งของผู้เล่น: ${sideText}`,
+          `- ผลลัพธ์: ${outcomeText} (เดินรวม ${totalMoves} ตา)`,
+          `- บันทึกการเดิน: ${moveNotationText}`,
+          `กรุณาวิเคราะห์เป็นภาษาไทยที่อ่านง่าย กระชับ และนำไปฝึกต่อได้จริง`,
+        ].join('\n'),
+        config: {
+          systemInstruction:
+            'คุณคือโค้ชหมากกระดานระดับปรมาจารย์ วิเคราะห์ภาพรวม จุดเด่น จุดเปลี่ยนสำคัญ และคำแนะนำฝึกต่อเป็นภาษาไทยอย่างแม่นยำและสร้างสรรค์',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              accuracyEstimate: {
+                type: Type.INTEGER,
+                description: 'Estimated play accuracy percentage between 35 and 99',
+              },
+              summaryTh: {
+                type: Type.STRING,
+                description: 'Concise 1-2 sentence Thai match summary',
+              },
+              strengthTh: {
+                type: Type.STRING,
+                description: 'One concrete strength observed in Thai',
+              },
+              turningPointTh: {
+                type: Type.STRING,
+                description: 'Key turning point or tactical focus to improve in Thai',
+              },
+              nextDrillTh: {
+                type: Type.STRING,
+                description: 'Actionable training tip for the next match in Thai',
+              },
+            },
+            required: [
+              'accuracyEstimate',
+              'summaryTh',
+              'strengthTh',
+              'turningPointTh',
+              'nextDrillTh',
+            ],
+          },
+        },
+      });
+
+      const parsed = JSON.parse(response.text || '{}') as Record<string, unknown>;
+      const accuracyRaw = Number(parsed.accuracyEstimate);
+      const accuracyEstimate = Number.isFinite(accuracyRaw)
+        ? Math.max(35, Math.min(99, Math.round(accuracyRaw)))
+        : 76;
+
+      res.json({
+        accuracyEstimate,
+        summaryTh: String(parsed.summaryTh || 'วิเคราะห์ภาพรวมกระดานเรียบร้อยแล้ว'),
+        strengthTh: String(parsed.strengthTh || 'คุมจังหวะเกมและพัฒนาหมากได้ดี'),
+        turningPointTh: String(parsed.turningPointTh || 'ควรทบทวนตาเดินช่วงกลางกระดานเพิ่มเติม'),
+        nextDrillTh: String(parsed.nextDrillTh || 'ลองฝึกโจทย์รุกฆาตประจำวันเพื่อเพิ่มความคมชัด'),
+      });
+    } catch (error) {
+      console.error('AI Coach generation error:', error);
+      res.status(502).json({
+        error: 'ไม่สามารถติดต่อ AI Coach ได้ชั่วคราว กรุณาลองใหม่อีกครั้ง',
+      });
+    }
   });
 
   const server = http.createServer(app);
