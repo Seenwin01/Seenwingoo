@@ -21,7 +21,8 @@ import {
   SKIN_CATALOG,
 } from '../data/progressionCatalog.ts';
 import { db, handleFirestoreError, OperationType } from '../firebase.ts';
-import type { BoardTheme, ExtendedGameMode, GameId, PieceSkinId } from '../types/boardGame.ts';
+import type { BoardTheme, ExtendedGameMode, PieceSkinId } from '../types/boardGame.ts';
+import type { AnyGameId } from '../types/miniGame.ts';
 import type {
   AchievementDef,
   LeaderboardEntry,
@@ -339,7 +340,7 @@ export async function fetchUserMatches(uid: string): Promise<MatchRecord[]> {
       return {
         id: d.id,
         uid: String(data.uid),
-        gameId: data.gameId as GameId,
+        gameId: data.gameId as AnyGameId,
         mode: data.mode as ExtendedGameMode,
         outcome: data.outcome as 'win' | 'loss' | 'draw',
         totalMoves: Number(data.totalMoves ?? 0),
@@ -386,7 +387,7 @@ function evaluateNewAchievements(profile: PlayerProfile): {
 export function applyMatchOutcomeToProfile(
   prev: PlayerProfile,
   params: {
-    gameId: GameId;
+    gameId: AnyGameId;
     mode: ExtendedGameMode;
     outcome: 'win' | 'loss' | 'draw';
     totalMoves: number;

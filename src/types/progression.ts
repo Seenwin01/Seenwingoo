@@ -1,5 +1,6 @@
 import type { Square } from 'chess.js';
 import type { AIDifficulty, BoardTheme, ExtendedGameMode, GameId, PieceSkinId } from './boardGame.ts';
+import type { AnyGameId } from './miniGame.ts';
 
 export type RankTierId =
   | 'bronze'
@@ -135,7 +136,7 @@ export interface LeaderboardEntry {
 export interface MatchRecord {
   id?: string;
   uid: string;
-  gameId: GameId;
+  gameId: AnyGameId;
   mode: ExtendedGameMode;
   outcome: 'win' | 'loss' | 'draw';
   totalMoves: number;

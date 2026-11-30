@@ -12,7 +12,8 @@ import {
 } from 'lucide-react';
 import type { Color, PieceSymbol } from 'chess.js';
 import type { PendingPromotion } from '../types/chess.ts';
-import type { GameId, UnifiedGameOverState, UnifiedMoveRecord } from '../types/boardGame.ts';
+import { GAME_CATALOG, type UnifiedGameOverState, type UnifiedMoveRecord } from '../types/boardGame.ts';
+import type { AnyGameId } from '../types/miniGame.ts';
 import type { AiCoachResponse, MatchRewardSummary } from '../types/progression.ts';
 import { ChessPieceIcon } from './ChessPieceIcon.tsx';
 
@@ -66,7 +67,7 @@ export function PromotionModal({ pending, allowKing = false, onSelect }: Promoti
 
 interface GameOverModalProps {
   result: UnifiedGameOverState;
-  gameId: GameId;
+  gameId: AnyGameId;
   playerSide: Color;
   moves: UnifiedMoveRecord[];
   rewardSummary?: MatchRewardSummary | null;
@@ -95,9 +96,19 @@ export function GameOverModal({
   const [coachError, setCoachError] = useState<string | null>(null);
   const [coachReport, setCoachReport] = useState<AiCoachResponse | null>(null);
 
+  const isBoardGame = gameId in GAME_CATALOG;
   const isDraw = result.winner === 'draw';
-  const winnerLabel =
-    result.winner === 'w' ? 'ฝ่ายขาวชนะ' : result.winner === 'b' ? 'ฝ่ายดำชนะ' : 'เสมอกัน';
+  const winnerLabel = isBoardGame
+    ? result.winner === 'w'
+      ? 'ฝ่ายขาวชนะ'
+      : result.winner === 'b'
+        ? 'ฝ่ายดำชนะ'
+        : 'เสมอกัน'
+    : result.winner === 'w'
+      ? 'จบเกม — ชัยชนะ!'
+      : result.winner === 'b'
+        ? 'จบเกม — พ่ายแพ้'
+        : 'จบเกม — เสมอกัน';
 
   const hasVotedRematch =
     isOnline && (yourRole === 'w' || yourRole === 'b') && rematchVotes.includes(yourRole);
@@ -234,7 +245,8 @@ export function GameOverModal({
           </div>
         )}
 
-        {/* AI Coach Post-Match Review Section */}
+        {/* AI Coach Post-Match Review Section (Board Games) */}
+        {isBoardGame && (
         <div className="mt-3 text-left">
           {!coachReport && (
             <button
@@ -291,6 +303,7 @@ export function GameOverModal({
             </div>
           )}
         </div>
+        )}
 
         {/* Action Buttons */}
         <div className="mt-5 flex items-center gap-3">

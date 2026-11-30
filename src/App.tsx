@@ -3,6 +3,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import type { Color, PieceSymbol, Square } from 'chess.js';
 import { soundEngine } from './audio/soundEngine.ts';
 import { GameHUD } from './components/GameHUD.tsx';
+import { MiniGameCanvas3D, type MiniGameFinishPayload } from './components/MiniGameCanvas3D.tsx';
 import { GameOverModal, PromotionModal } from './components/Modals.tsx';
 import { PlatformPanels, type HubTabId } from './components/PlatformPanels.tsx';
 import { OfflineBanner } from './components/PWAInstallButton.tsx';
@@ -66,6 +67,12 @@ import type {
   MatchRewardSummary,
   PlayerProfile,
 } from './types/progression.ts';
+import {
+  loadMiniGameBestScores,
+  saveMiniGameBestScore,
+  type MiniBestScores,
+  type MiniGameId,
+} from './types/miniGame.ts';
 
 const STORAGE_KEY = 'royal_board_games_saved_v1';
 const SOLVED_PUZZLES_KEY = 'royal_solved_puzzles_v1';
@@ -157,11 +164,19 @@ export default function App() {
   const [solvedPuzzleIds, setSolvedPuzzleIds] = useState<string[]>(() => loadSolvedPuzzles());
   const [matchReward, setMatchReward] = useState<MatchRewardSummary | null>(null);
 
-  // Competitive Boss & Puzzle State
+  // Competitive Boss & Puzzle & Mini-Game State
   const [activeBoss, setActiveBoss] = useState<BossOpponentDef | null>(null);
   const [activePuzzle, setActivePuzzle] = useState<ChessPuzzleDef | null>(null);
   const [puzzleStep, setPuzzleStep] = useState(0);
   const [puzzleFeedback, setPuzzleFeedback] = useState<string | null>(null);
+  const [activeMiniGame, setActiveMiniGame] = useState<{
+    id: MiniGameId;
+    vsAI: boolean;
+    runId: number;
+  } | null>(null);
+  const [miniBestScores, setMiniBestScores] = useState<MiniBestScores>(() =>
+    loadMiniGameBestScores()
+  );
 
   // Core Game State
   const [phase, setPhase] = useState<GamePhase>('TITLE');
@@ -1044,6 +1059,7 @@ export default function App() {
   const startNewGame = useCallback(
     (overrideConfig?: UnifiedGameConfig) => {
       clearTimers();
+      setActiveMiniGame(null);
       const activeCfg = overrideConfig ?? configRef.current;
       if (activeCfg.mode === 'online') return;
       if (activeCfg.mode === 'puzzle' && activePuzzleRef.current) {
@@ -1215,6 +1231,74 @@ export default function App() {
       soundEngine.playSelect();
     },
     [clearTimers]
+  );
+
+  const handleStartMiniGame = useCallback(
+    (miniId: MiniGameId, vsAI: boolean) => {
+      clearTimers();
+      setHubOpen(false);
+      setActiveBoss(null);
+      setActivePuzzle(null);
+      setPuzzleFeedback(null);
+      setMatchReward(null);
+      matchRewardedRef.current = false;
+      setGameOver(null);
+      setPendingPromo(null);
+      setActiveMiniGame({ id: miniId, vsAI, runId: Date.now() });
+      setPhase('PLAYING');
+      phaseRef.current = 'PLAYING';
+      soundEngine.playSelect();
+    },
+    [clearTimers]
+  );
+
+  const handleMiniGameFinish = useCallback(
+    (payload: MiniGameFinishPayload) => {
+      if (
+        payload.outcome === 'win' ||
+        payload.gameId === 'game2048' ||
+        payload.gameId === 'towerstack'
+      ) {
+        const updatedBest = saveMiniGameBestScore(
+          payload.gameId,
+          payload.scoreValue,
+          Boolean(payload.lowerIsBetter)
+        );
+        setMiniBestScores(updatedBest);
+      }
+
+      if (!matchRewardedRef.current) {
+        matchRewardedRef.current = true;
+        const mode = activeMiniGame?.vsAI ? 'ai' : 'local';
+        const { nextProfile, reward, matchRecord } = applyMatchOutcomeToProfile(
+          profileRef.current,
+          {
+            gameId: payload.gameId,
+            mode,
+            outcome: payload.outcome,
+            totalMoves: payload.totalMoves,
+          }
+        );
+        setProfile(nextProfile);
+        profileRef.current = nextProfile;
+        setMatchReward(reward);
+        setRecentMatches((prev) => [matchRecord, ...prev].slice(0, 12));
+        void commitMatchRecord(nextProfile, matchRecord).then(() =>
+          fetchTopLeaderboard().then(setLeaderboard)
+        );
+      }
+
+      setGameOver({
+        winner: payload.winner,
+        reasonTitle: payload.reasonTitle,
+        reasonDetail: payload.reasonDetail,
+        totalMoves: payload.totalMoves,
+        finalScore: payload.finalScore,
+      });
+      setPhase('GAME_OVER');
+      phaseRef.current = 'GAME_OVER';
+    },
+    [activeMiniGame?.vsAI]
   );
 
   const handleStartBoss = useCallback(
@@ -1490,6 +1574,7 @@ export default function App() {
     const freshCfg: UnifiedGameConfig = { ...config, mode: restoreMode };
     setConfig(freshCfg);
     configRef.current = freshCfg;
+    setActiveMiniGame(null);
     setActiveBoss(null);
     setActivePuzzle(null);
     setPuzzleFeedback(null);
@@ -1685,8 +1770,28 @@ export default function App() {
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0b0d11]">
-      {/* Isolated WebGL Canvas Container */}
-      <div ref={canvasMountRef} className="fixed inset-0 z-0" />
+      {/* Isolated WebGL Canvas Container for Core 10 Board Games */}
+      <div
+        ref={canvasMountRef}
+        className={
+          activeMiniGame && phase !== 'TITLE'
+            ? 'fixed inset-0 z-0 invisible pointer-events-none'
+            : 'fixed inset-0 z-0'
+        }
+      />
+
+      {activeMiniGame && phase !== 'TITLE' && (
+        <MiniGameCanvas3D
+          key={activeMiniGame.runId}
+          gameId={activeMiniGame.id}
+          vsAI={activeMiniGame.vsAI}
+          bestScore={miniBestScores[activeMiniGame.id]}
+          muted={muted}
+          onToggleMute={handleToggleMute}
+          onFinish={handleMiniGameFinish}
+          onBackToMenu={handleBackToMenu}
+        />
+      )}
 
       {webglLost && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0d11] p-6 text-center">
@@ -1724,10 +1829,12 @@ export default function App() {
           onOpenHub={handleOpenHub}
           onSignInGoogle={handleSignInGoogle}
           onSignOut={handleSignOut}
+          miniBestScores={miniBestScores}
+          onStartMiniGame={handleStartMiniGame}
         />
       )}
 
-      {phase !== 'TITLE' && (
+      {phase !== 'TITLE' && !activeMiniGame && (
         <GameHUD
           gameId={config.gameId}
           turn={turn}
@@ -1779,14 +1886,18 @@ export default function App() {
       {phase === 'GAME_OVER' && gameOver && (
         <GameOverModal
           result={gameOver}
-          gameId={config.gameId}
+          gameId={activeMiniGame ? activeMiniGame.id : config.gameId}
           playerSide={humanSide}
           moves={moves}
           rewardSummary={matchReward}
-          isOnline={config.mode === 'online'}
+          isOnline={!activeMiniGame && config.mode === 'online'}
           yourRole={onlineSnapshot?.yourRole}
           rematchVotes={onlineSnapshot?.rematchVotes}
-          onPlayAgain={() => startNewGame()}
+          onPlayAgain={() =>
+            activeMiniGame
+              ? handleStartMiniGame(activeMiniGame.id, activeMiniGame.vsAI)
+              : startNewGame()
+          }
           onRequestRematch={() => onlineClientRef.current.requestRematch()}
           onBackToMenu={handleBackToMenu}
         />
@@ -1810,6 +1921,8 @@ export default function App() {
         onStartBoss={handleStartBoss}
         onUpdateDisplayName={handleUpdateDisplayName}
         onEquipTitle={handleEquipTitle}
+        miniBestScores={miniBestScores}
+        onStartMiniGame={handleStartMiniGame}
       />
     </div>
   );

@@ -14,6 +14,7 @@ import {
   Trophy,
   User,
   X,
+  Gamepad2,
 } from 'lucide-react';
 import {
   ACHIEVEMENTS,
@@ -26,7 +27,13 @@ import {
   SEASON_01_TIERS,
   SKIN_CATALOG,
 } from '../data/progressionCatalog.ts';
-import { GAME_CATALOG } from '../types/boardGame.ts';
+import { GAME_CATALOG, type GameId } from '../types/boardGame.ts';
+import {
+  MINI_GAME_CATALOG,
+  MINI_GAME_ORDER,
+  type MiniBestScores,
+  type MiniGameId,
+} from '../types/miniGame.ts';
 import type {
   BossOpponentDef,
   ChessPuzzleDef,
@@ -56,6 +63,8 @@ interface PlatformPanelsProps {
   onStartBoss: (boss: BossOpponentDef) => void;
   onUpdateDisplayName: (name: string) => void;
   onEquipTitle: (title: string) => void;
+  miniBestScores?: MiniBestScores;
+  onStartMiniGame?: (miniId: MiniGameId, vsAI: boolean) => void;
 }
 
 const RARITY_COLOR: Record<string, string> = {
@@ -85,6 +94,8 @@ export function PlatformPanels({
   onStartBoss,
   onUpdateDisplayName,
   onEquipTitle,
+  miniBestScores = {},
+  onStartMiniGame,
 }: PlatformPanelsProps) {
   const [editingName, setEditingName] = useState(profile.displayName);
   const [nameSaved, setNameSaved] = useState(false);
@@ -664,6 +675,49 @@ export function PlatformPanels({
                   ))}
                 </div>
               </div>
+              {/* 3D Mini-Games Arcade */}
+              {onStartMiniGame && (
+                <div>
+                  <div className="flex items-center gap-2 mb-3">
+                    <Gamepad2 className="w-4 h-4 text-[#d4af53]" />
+                    <h3 className="text-sm font-bold text-[#f6f1e6]">
+                      มินิเกม 3 มิติเล่นไว (30 วินาที – 5 นาที · สะสม XP & Coins ร่วมกัน)
+                    </h3>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {MINI_GAME_ORDER.map((id) => {
+                      const m = MINI_GAME_CATALOG[id];
+                      const best = miniBestScores[id];
+                      return (
+                        <div
+                          key={id}
+                          className="p-3.5 rounded-xl bg-[#151a24] border border-white/10 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div
+                              className="text-xs font-bold truncate"
+                              style={{ color: m.accentHex }}
+                            >
+                              {m.nameTh}
+                            </div>
+                            <div className="text-[11px] text-[#9e978a] mt-0.5 truncate">
+                              {m.durationLabel} · {m.subtitleTh}
+                              {best !== undefined ? ` · สถิติ ${best}` : ''}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onStartMiniGame(id, true)}
+                            className="px-3 py-1.5 rounded-lg bg-[#d4af53] hover:bg-[#e1be64] text-[#111318] text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            เล่น 3D
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -897,7 +951,10 @@ export function PlatformPanels({
                         >
                           <div className="min-w-0">
                             <div className="font-semibold text-[#f6f1e6] truncate">
-                              {GAME_CATALOG[m.gameId]?.nameTh ?? m.gameId} ·{' '}
+                              {GAME_CATALOG[m.gameId as GameId]?.nameTh ??
+                                MINI_GAME_CATALOG[m.gameId as MiniGameId]?.nameTh ??
+                                m.gameId}{' '}
+                              ·{' '}
                               <span
                                 className={
                                   m.outcome === 'win'

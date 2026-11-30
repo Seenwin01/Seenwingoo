@@ -16,6 +16,7 @@ import {
   Coins,
   Lock,
   LogOut,
+  Gamepad2,
 } from 'lucide-react';
 import {
   computeLevelProgress,
@@ -33,6 +34,12 @@ import {
   type TimeControlKey,
   type UnifiedGameConfig,
 } from '../types/boardGame.ts';
+import {
+  MINI_GAME_CATALOG,
+  MINI_GAME_ORDER,
+  type MiniBestScores,
+  type MiniGameId,
+} from '../types/miniGame.ts';
 import type { PlayerProfile } from '../types/progression.ts';
 import { BOARD_THEMES, TIME_CONTROLS } from '../types/chess.ts';
 import { fetchOpenRooms } from '../net/onlineClient.ts';
@@ -62,6 +69,8 @@ interface TitleOverlayProps {
   onOpenHub: (tab: HubTabId) => void;
   onSignInGoogle: () => void;
   onSignOut: () => void;
+  miniBestScores: MiniBestScores;
+  onStartMiniGame: (miniId: MiniGameId, vsAI: boolean) => void;
 }
 
 export function GameCardIcon({ gameId, size = 'w-6 h-6' }: { gameId: GameId; size?: string }) {
@@ -111,11 +120,16 @@ export function TitleOverlay({
   onOpenHub,
   onSignInGoogle,
   onSignOut,
+  miniBestScores,
+  onStartMiniGame,
 }: TitleOverlayProps) {
   const [copied, setCopied] = useState(false);
   const [roomCodeInput, setRoomCodeInput] = useState('');
   const [openRooms, setOpenRooms] = useState<OnlineRoomSummary[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
+  const [catalogCategory, setCatalogCategory] = useState<'board' | 'mini'>('board');
+  const [selectedMiniId, setSelectedMiniId] = useState<MiniGameId>('connect4');
+  const [miniVsAI, setMiniVsAI] = useState(true);
 
   const loadRooms = useCallback(async () => {
     setLoadingRooms(true);
@@ -125,11 +139,11 @@ export function TitleOverlay({
   }, []);
 
   useEffect(() => {
-    if (config.mode !== 'online') return;
+    if (config.mode !== 'online' || catalogCategory !== 'board') return;
     loadRooms();
     const timer = window.setInterval(loadRooms, 6000);
     return () => window.clearInterval(timer);
-  }, [config.mode, loadRooms]);
+  }, [config.mode, catalogCategory, loadRooms]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -137,7 +151,9 @@ export function TitleOverlay({
         const tag = (e.target as HTMLElement)?.tagName;
         if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT') return;
         e.preventDefault();
-        if (config.mode === 'online') {
+        if (catalogCategory === 'mini') {
+          onStartMiniGame(selectedMiniId, miniVsAI);
+        } else if (config.mode === 'online') {
           onCreateOnlineRoom();
         } else {
           onStartGame();
@@ -146,7 +162,7 @@ export function TitleOverlay({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [config.mode, onCreateOnlineRoom, onStartGame]);
+  }, [catalogCategory, config.mode, miniVsAI, onCreateOnlineRoom, onStartGame, onStartMiniGame, selectedMiniId]);
 
   const activeMeta = GAME_CATALOG[config.gameId];
   const rank = getRankForRating(profile.rating);
@@ -277,6 +293,146 @@ export function TitleOverlay({
           </div>
         </div>
 
+        {/* Category Switcher: 10 Board Games vs 7 3D Mini-Games */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#141923] border border-white/10 mb-3.5">
+          <button
+            type="button"
+            onClick={() => setCatalogCategory('board')}
+            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+              catalogCategory === 'board'
+                ? 'bg-[#d4af53] text-[#111318]'
+                : 'text-[#c9c3b8] hover:text-white'
+            }`}
+          >
+            <GameCardIcon gameId={config.gameId} size="w-4 h-4" />
+            <span>หมากกระดาน ({GAME_ORDER.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCatalogCategory('mini')}
+            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+              catalogCategory === 'mini'
+                ? 'bg-[#d4af53] text-[#111318]'
+                : 'text-[#c9c3b8] hover:text-white'
+            }`}
+          >
+            <Gamepad2 className="w-4 h-4 shrink-0" />
+            <span>มินิเกม 3 มิติ ({MINI_GAME_ORDER.length} ใหม่)</span>
+          </button>
+        </div>
+
+        {catalogCategory === 'mini' ? (
+          <div className="space-y-3.5">
+            <div className="flex items-center gap-3.5">
+              <div
+                className="w-10 h-10 rounded-xl bg-[#1a1f28] border border-[#d4af53]/35 flex items-center justify-center shrink-0"
+                style={{ color: MINI_GAME_CATALOG[selectedMiniId].accentHex }}
+              >
+                <Gamepad2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="font-display text-lg font-bold tracking-wide text-[#f6f1e6] leading-tight truncate">
+                  {MINI_GAME_CATALOG[selectedMiniId].nameTh}
+                </h1>
+                <p className="text-xs text-[#b8b0a0] mt-0.5 truncate">
+                  {MINI_GAME_CATALOG[selectedMiniId].subtitleTh}
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-medium text-[#b8b0a0]">
+                  เลือกมินิเกม 3D เล่นไว (30 วิ – 5 นาที)
+                </label>
+                <span className="text-[11px] font-mono-num text-[#d4af53]">
+                  ใช้บัญชี & EXP ร่วมกัน
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {MINI_GAME_ORDER.map((id) => {
+                  const m = MINI_GAME_CATALOG[id];
+                  const selected = selectedMiniId === id;
+                  const best = miniBestScores[id];
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setSelectedMiniId(id)}
+                      className={`flex flex-col gap-0.5 px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-[#1f2532] border-[#d4af53] text-[#f6f1e6]'
+                          : 'bg-[#151922] border-white/8 text-[#b4ada0] hover:border-white/20 hover:text-white'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 w-full">
+                        <span className="text-xs font-semibold truncate">{m.nameTh}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-[#8f897e] w-full">
+                        <span>{m.durationLabel}</span>
+                        {best !== undefined && (
+                          <span className="font-mono-num text-[#34d399]">สถิติ: {best}</span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-[#9e978a] mt-2 leading-relaxed">
+                {MINI_GAME_CATALOG[selectedMiniId].rulesSummaryTh}
+              </p>
+            </div>
+
+            {MINI_GAME_CATALOG[selectedMiniId].supportsTwoPlayer ? (
+              <div>
+                <label className="block text-xs font-medium text-[#b8b0a0] mb-1.5">
+                  คู่แข่งขัน
+                </label>
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#151922] border border-white/8">
+                  <button
+                    type="button"
+                    onClick={() => setMiniVsAI(true)}
+                    className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      miniVsAI ? 'bg-[#d4af53] text-[#111318]' : 'text-[#c9c3b8] hover:text-white'
+                    }`}
+                  >
+                    <Cpu className="w-3.5 h-3.5" />
+                    <span>แข่งกับ AI</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMiniVsAI(false)}
+                    className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      !miniVsAI ? 'bg-[#d4af53] text-[#111318]' : 'text-[#c9c3b8] hover:text-white'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>เล่น 2 คน (เครื่องเดียว)</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="px-3 py-2.5 rounded-xl bg-[#141923] border border-white/10 text-xs text-[#b8b0a0] flex items-center justify-between">
+                <span>โหมดทำลายสถิติส่วนบุคคล</span>
+                <span className="font-mono-num text-[#fbbf24]">
+                  {miniBestScores[selectedMiniId] !== undefined
+                    ? `${MINI_GAME_CATALOG[selectedMiniId].scoreLabelTh}: ${miniBestScores[selectedMiniId]}`
+                    : 'ยังไม่มีสถิติ'}
+                </span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => onStartMiniGame(selectedMiniId, miniVsAI)}
+              className="w-full flex items-center justify-center gap-2.5 py-3 px-6 rounded-xl bg-[#d4af53] hover:bg-[#e1be64] active:scale-[0.99] text-[#111318] font-bold text-base transition-all shadow-lg cursor-pointer"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>เข้าเล่น {MINI_GAME_CATALOG[selectedMiniId].nameTh}</span>
+            </button>
+          </div>
+        ) : (
+        <>
         {/* Brand Emblem & Active Game Title */}
         <div className="flex items-center gap-3.5 mb-3">
           <div className="w-10 h-10 rounded-xl bg-[#1a1f28] border border-[#d4af53]/35 flex items-center justify-center shrink-0">
@@ -676,8 +832,11 @@ export function TitleOverlay({
               <span>เริ่มเล่น {activeMeta.nameTh}</span>
             </button>
           )}
+        </div>
+        </>
+        )}
 
-          <div className="flex items-center justify-center gap-2 pt-1">
+          <div className="mt-2.5 flex items-center justify-center gap-2">
             <button
               type="button"
               onClick={() => {
@@ -701,7 +860,6 @@ export function TitleOverlay({
             </button>
             <PWAInstallButton />
           </div>
-        </div>
 
         <p className="mt-2.5 text-[11px] text-[#9b9488] text-center">
           Enter เริ่มเกม · ลากเมาส์หมุนกระดาน 360° · สกอร์ลซูม
