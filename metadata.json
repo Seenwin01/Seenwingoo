@@ -1,0 +1,6 @@
+{
+  "name": "หมากรุกสากล 3 มิติ — Royal Staunton Chess",
+  "description": "เกมหมากรุกสากล 3 มิติสมจริง กติกาสากลครบถ้วน พร้อมเอฟเฟกต์ภาพและเสียง และ AI อัจฉริยะ",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

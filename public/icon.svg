@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#171c26" />
+      <stop offset="100%" stop-color="#0b0d11" />
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f7da86" />
+      <stop offset="100%" stop-color="#c69b3b" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#bg)" />
+  <rect x="28" y="28" width="456" height="456" rx="88" fill="none" stroke="#d4af53" stroke-opacity="0.28" stroke-width="6" />
+  <g fill="url(#gold)">
+    <!-- Sovereign Cross -->
+    <rect x="242" y="72" width="28" height="72" rx="6" />
+    <rect x="220" y="94" width="72" height="28" rx="6" />
+    <!-- Crown & Sovereign Silhouette -->
+    <path d="M180 356h152l16-66c32-24 50-56 50-94 0-50-35-88-80-88-26 0-48 13-62 32-14-19-36-32-62-32-45 0-80 38-80 88 0 38 18 70 50 94l16 66z" />
+    <rect x="156" y="376" width="200" height="28" rx="10" />
+    <rect x="136" y="416" width="240" height="30" rx="12" />
+  </g>
+</svg>
