@@ -43,7 +43,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               ระบบพบข้อผิดพลาดชั่วคราว
             </h2>
             <p className="text-xs text-[#b5aea0] mt-2 leading-relaxed break-words">
-              {this.state.message}
+              เกิดข้อผิดพลาดระหว่างแสดงผล กรุณากดปุ่มด้านล่างเพื่อกลับเข้าสู่เกม
             </p>
             <button
               type="button"

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   RotateCcw,
   Trophy,
@@ -93,6 +93,22 @@ export function GameOverModal({
   onBackToMenu,
 }: GameOverModalProps) {
   const [coachLoading, setCoachLoading] = useState(false);
+  // AI Coach is only offered when the server reports it is configured.
+  const [coachAvailable, setCoachAvailable] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/health', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((h: { aiCoachReady?: boolean } | null) => {
+        if (!cancelled) setCoachAvailable(Boolean(h?.aiCoachReady));
+      })
+      .catch(() => {
+        if (!cancelled) setCoachAvailable(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [coachError, setCoachError] = useState<string | null>(null);
   const [coachReport, setCoachReport] = useState<AiCoachResponse | null>(null);
 
@@ -246,7 +262,7 @@ export function GameOverModal({
         )}
 
         {/* AI Coach Post-Match Review Section (Board Games) */}
-        {isBoardGame && (
+        {isBoardGame && coachAvailable && (
         <div className="mt-3 text-left">
           {!coachReport && (
             <button
