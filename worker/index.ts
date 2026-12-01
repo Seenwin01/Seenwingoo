@@ -618,7 +618,11 @@ export class Lobby extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === '/api/health') {
-      return Response.json({ ok: true, rooms: rooms.size, aiCoachReady: Boolean(this.env.GEMINI_API_KEY) });
+      // Public endpoint: expose only what the game UI needs, no server internals.
+      return Response.json(
+        { ok: true, aiCoachReady: Boolean(this.env.GEMINI_API_KEY) },
+        { headers: { 'cache-control': 'no-store' } }
+      );
     }
     if (url.pathname === '/api/rooms') {
       return Response.json({ rooms: listOpenRooms() }, { headers: { 'cache-control': 'no-store' } });
@@ -691,7 +695,7 @@ async function handleAiCoach(request: Request, env: Env): Promise<Response> {
   }
   if (!env.GEMINI_API_KEY) {
     return Response.json(
-      { error: 'ยังไม่ได้ตั้งค่า GEMINI_API_KEY บนเซิร์ฟเวอร์สำหรับวิเคราะห์เกมด้วย AI Coach' },
+      { error: 'AI Coach ยังไม่เปิดให้บริการในขณะนี้' },
       { status: 503 }
     );
   }
@@ -787,7 +791,7 @@ async function handleAiCoach(request: Request, env: Env): Promise<Response> {
     });
   } catch (error) {
     console.error('AI Coach generation error:', error);
-    return Response.json({ error: 'ไม่สามารถติดต่อ AI Coach ได้ชั่วคราว กรุณาลองใหม่อีกครั้ง' }, { status: 502 });
+    return Response.json({ error: 'AI Coach ไม่พร้อมใช้งานชั่วคราว กรุณาลองใหม่ภายหลัง' }, { status: 502 });
   }
 }
 
