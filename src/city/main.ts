@@ -1,0 +1,516 @@
+import * as THREE from 'three';
+import { Cat } from './cat';
+import { buildCity, CollisionGrid, type BuiltCity, type CityData } from './cityGeometry';
+
+const AREA = new URLSearchParams(location.search).get('area') || 'thaphae';
+const DEBUG = new URLSearchParams(location.search).has('debug');
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const canvas = $<HTMLCanvasElement>('scene');
+const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+if (isTouch) document.body.classList.add('touch');
+
+let quality: 'high' | 'low' = (() => {
+  try {
+    const saved = localStorage.getItem('city_quality');
+    if (saved === 'high' || saved === 'low') return saved;
+  } catch {
+    // ignore
+  }
+  return isTouch ? 'low' : 'high';
+})();
+
+// ---------------------------------------------------------------------------
+// Renderer / scene
+// ---------------------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isTouch, powerPreference: 'high-performance' });
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+
+const scene = new THREE.Scene();
+const skyColor = new THREE.Color('#bcd4e6');
+scene.background = skyColor;
+scene.fog = new THREE.Fog(skyColor, 120, 520);
+
+const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 1500);
+const hemi = new THREE.HemisphereLight('#e8f1ff', '#7a6a4f', 1.1);
+scene.add(hemi);
+const sun = new THREE.DirectionalLight('#fff1d6', 2.2);
+sun.position.set(-60, 110, 40);
+sun.shadow.mapSize.set(2048, 2048);
+const sc = sun.shadow.camera;
+sc.left = -70; sc.right = 70; sc.top = 70; sc.bottom = -70; sc.near = 10; sc.far = 300;
+sun.shadow.bias = -0.0006;
+sun.shadow.normalBias = 0.4;
+scene.add(sun, sun.target);
+
+function applyQuality() {
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality === 'high' ? 1.75 : 1));
+  renderer.shadowMap.enabled = quality === 'high';
+  sun.castShadow = quality === 'high';
+  (scene.fog as THREE.Fog).far = quality === 'high' ? 520 : 300;
+  camera.far = quality === 'high' ? 1500 : 700;
+  camera.updateProjectionMatrix();
+  $('qualityBtn').textContent = 'รายละเอียด: ' + (quality === 'high' ? 'สูง' : 'ประหยัด');
+  scene.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh && m.material) (m.material as THREE.Material).needsUpdate = true;
+  });
+  resize();
+}
+
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+
+// ---------------------------------------------------------------------------
+// Loading city data from the Worker
+// ---------------------------------------------------------------------------
+async function loadCity(): Promise<CityData> {
+  const resp = await fetch(`/api/city?area=${encodeURIComponent(AREA)}`);
+  let data: unknown = null;
+  try {
+    data = await resp.json();
+  } catch {
+    // fall through
+  }
+  if (!resp.ok) {
+    const msg = (data as { error?: string } | null)?.error;
+    throw new Error(msg || 'โหลดแผนที่ไม่สำเร็จ');
+  }
+  return data as CityData;
+}
+
+// ---------------------------------------------------------------------------
+// Game kiosks — walk up to one and press E / tap to open the games
+// ---------------------------------------------------------------------------
+interface Kiosk { pos: THREE.Vector3; label: string; ring: THREE.Mesh; }
+const kiosks: Kiosk[] = [];
+
+function textSprite(text: string, opts: { size?: number; bg?: string; fg?: string } = {}): THREE.Sprite {
+  const size = opts.size ?? 44;
+  const c = document.createElement('canvas');
+  const ctx = c.getContext('2d')!;
+  ctx.font = `700 ${size}px "Noto Sans Thai", sans-serif`;
+  const w = Math.ceil(ctx.measureText(text).width) + size;
+  c.width = w;
+  c.height = Math.ceil(size * 1.7);
+  ctx.font = `700 ${size}px "Noto Sans Thai", sans-serif`;
+  ctx.fillStyle = opts.bg ?? 'rgba(14,17,22,0.82)';
+  const r = c.height / 2;
+  ctx.beginPath();
+  ctx.roundRect(0, 0, c.width, c.height, r);
+  ctx.fill();
+  ctx.fillStyle = opts.fg ?? '#f5d27a';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, c.width / 2, c.height / 2 + size * 0.06);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthWrite: false, fog: false }));
+  sp.scale.set((c.width / c.height) * 0.9, 0.9, 1);
+  sp.renderOrder = 10;
+  return sp;
+}
+
+function addKiosk(x: number, z: number, label: string, color: string) {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  const wood = new THREE.MeshStandardMaterial({ color: '#6b4a2f', roughness: 0.8 });
+  const top = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 0.08, 24), wood);
+  top.position.y = 0.8;
+  top.castShadow = true;
+  g.add(top);
+  const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 0.8, 10), wood);
+  leg.position.y = 0.4;
+  g.add(leg);
+  // little checkerboard on the table
+  const boardC = document.createElement('canvas');
+  boardC.width = boardC.height = 64;
+  const bx = boardC.getContext('2d')!;
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
+    bx.fillStyle = (i + j) % 2 ? '#3b2a1c' : '#e9d9b8';
+    bx.fillRect(i * 8, j * 8, 8, 8);
+  }
+  const btex = new THREE.CanvasTexture(boardC);
+  btex.magFilter = THREE.NearestFilter;
+  btex.colorSpace = THREE.SRGBColorSpace;
+  const board = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.03, 0.8), new THREE.MeshStandardMaterial({ map: btex }));
+  board.position.y = 0.855;
+  g.add(board);
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(1.5, 1.75, 40),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.09;
+  g.add(ring);
+  const sp = textSprite(label, { fg: '#ffffff', bg: color });
+  sp.position.y = 1.75;
+  sp.scale.multiplyScalar(0.55);
+  g.add(sp);
+  scene.add(g);
+  kiosks.push({ pos: g.position, label, ring });
+}
+
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+const keys = new Set<string>();
+window.addEventListener('keydown', (e) => {
+  keys.add(e.code);
+  if (e.code === 'KeyE' || e.code === 'Enter') tryEnter();
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+});
+window.addEventListener('keyup', (e) => keys.delete(e.code));
+window.addEventListener('blur', () => keys.clear());
+
+let camYaw = 0; // camera sits south of the cat, looking north over its back
+let camPitch = 0.42;
+let camDist = 7.5;
+let dragging: { id: number; x: number; y: number } | null = null;
+canvas.addEventListener('pointerdown', (e) => {
+  if (dragging) return;
+  dragging = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!dragging || dragging.id !== e.pointerId) return;
+  const dx = e.clientX - dragging.x, dy = e.clientY - dragging.y;
+  dragging.x = e.clientX;
+  dragging.y = e.clientY;
+  camYaw -= dx * 0.006;
+  camPitch = Math.max(0.05, Math.min(1.25, camPitch + dy * 0.004));
+});
+const endDrag = (e: PointerEvent) => {
+  if (dragging?.id === e.pointerId) dragging = null;
+};
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  camDist = Math.max(2.5, Math.min(40, camDist * (1 + Math.sign(e.deltaY) * 0.1)));
+}, { passive: false });
+
+// touch joystick
+const joy = $('joy');
+const knob = joy.querySelector('.knob') as HTMLElement;
+const joyVec = { x: 0, y: 0 };
+let joyId: number | null = null;
+function joyMove(e: PointerEvent) {
+  const r = joy.getBoundingClientRect();
+  let dx = e.clientX - (r.left + r.width / 2);
+  let dy = e.clientY - (r.top + r.height / 2);
+  const max = r.width / 2;
+  const len = Math.hypot(dx, dy);
+  if (len > max) { dx = (dx / len) * max; dy = (dy / len) * max; }
+  joyVec.x = dx / max;
+  joyVec.y = dy / max;
+  knob.style.transform = `translate(${dx}px, ${dy}px)`;
+}
+joy.addEventListener('pointerdown', (e) => { joyId = e.pointerId; joy.setPointerCapture(e.pointerId); joyMove(e); e.stopPropagation(); });
+joy.addEventListener('pointermove', (e) => { if (e.pointerId === joyId) joyMove(e); });
+const joyEnd = (e: PointerEvent) => {
+  if (e.pointerId !== joyId) return;
+  joyId = null; joyVec.x = joyVec.y = 0; knob.style.transform = '';
+};
+joy.addEventListener('pointerup', joyEnd);
+joy.addEventListener('pointercancel', joyEnd);
+let runHeld = false;
+const runBtn = $('runBtn');
+runBtn.addEventListener('pointerdown', (e) => { runHeld = true; e.stopPropagation(); });
+runBtn.addEventListener('pointerup', () => (runHeld = false));
+runBtn.addEventListener('pointercancel', () => (runHeld = false));
+
+$('backBtn').addEventListener('click', () => (location.href = '/'));
+$('qualityBtn').addEventListener('click', () => {
+  quality = quality === 'high' ? 'low' : 'high';
+  try { localStorage.setItem('city_quality', quality); } catch { /* ignore */ }
+  applyQuality();
+});
+
+// ---------------------------------------------------------------------------
+// World state
+// ---------------------------------------------------------------------------
+const cat = new Cat();
+scene.add(cat.root);
+let city: BuiltCity | null = null;
+let grid: CollisionGrid | null = null;
+let data: CityData | null = null;
+const labels: Array<{ sprite: THREE.Sprite; pos: THREE.Vector3 }> = [];
+let nearKiosk: Kiosk | null = null;
+
+function tryEnter() {
+  if (nearKiosk) location.href = '/';
+}
+$('enterBtn').addEventListener('click', tryEnter);
+
+/** Find the closest walkable spot to (x, z), searching outward in rings. */
+function findFree(x: number, z: number): THREE.Vector2 {
+  if (!grid) return new THREE.Vector2(x, z);
+  if (!grid.blocked(x, z, 0.9)) return new THREE.Vector2(x, z);
+  for (let r = 2; r < 120; r += 2) {
+    for (let a = 0; a < 24; a++) {
+      const ang = (a / 24) * Math.PI * 2;
+      const px = x + Math.cos(ang) * r, pz = z + Math.sin(ang) * r;
+      if (!grid.blocked(px, pz, 0.9)) return new THREE.Vector2(px, pz);
+    }
+  }
+  return new THREE.Vector2(x, z);
+}
+
+// minimap: roads + buildings rendered once, cat arrow drawn each frame
+const mini = $<HTMLCanvasElement>('minimap');
+const miniCtx = mini.getContext('2d')!;
+let miniBase: HTMLCanvasElement | null = null;
+const MINI_RANGE = 140; // metres shown from centre to edge
+function drawMiniBase(d: CityData, c: BuiltCity) {
+  const size = 1024;
+  const base = document.createElement('canvas');
+  base.width = base.height = size;
+  const ctx = base.getContext('2d')!;
+  const span = (d.half + 60) * 2;
+  const s = size / span;
+  const tx = (x: number) => (x + span / 2) * s;
+  ctx.fillStyle = '#26301f';
+  ctx.fillRect(0, 0, size, size);
+  const poly = (ring: number[], fill: string) => {
+    ctx.beginPath();
+    for (let i = 0; i < ring.length; i += 2) (i ? ctx.lineTo : ctx.moveTo).call(ctx, tx(ring[i]), tx(ring[i + 1]));
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+  };
+  d.g.forEach((r) => poly(r, '#3f5a33'));
+  d.w.forEach((r) => poly(r, '#2f6f96'));
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const line = (l: number[], w: number, color: string) => {
+    ctx.beginPath();
+    for (let i = 0; i < l.length; i += 2) (i ? ctx.lineTo : ctx.moveTo).call(ctx, tx(l[i]), tx(l[i + 1]));
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1, w * s);
+    ctx.stroke();
+  };
+  d.ww.forEach(([l, w]) => line(l, w, '#2f6f96'));
+  d.r.forEach(([l, w, k]) => line(l, w, k === 2 ? '#8f8570' : '#a7a49d'));
+  d.cw.forEach((l) => line(l, 3.6, '#b45a3c'));
+  c.footprints.forEach((f) => poly(f.ring, '#d9cdb8'));
+  miniBase = base;
+}
+function drawMini(px: number, pz: number, heading: number) {
+  if (!miniBase || !data) return;
+  const W = mini.width;
+  const span = (data.half + 60) * 2;
+  const s = miniBase.width / span;
+  const sx = (px + span / 2) * s - MINI_RANGE * s;
+  const sz = (pz + span / 2) * s - MINI_RANGE * s;
+  miniCtx.fillStyle = '#26301f';
+  miniCtx.fillRect(0, 0, W, W);
+  miniCtx.drawImage(miniBase, sx, sz, MINI_RANGE * 2 * s, MINI_RANGE * 2 * s, 0, 0, W, W);
+  const k = W / (MINI_RANGE * 2);
+  for (const kk of kiosks) {
+    miniCtx.fillStyle = '#f5d27a';
+    miniCtx.beginPath();
+    miniCtx.arc(W / 2 + (kk.pos.x - px) * k, W / 2 + (kk.pos.z - pz) * k, 4, 0, Math.PI * 2);
+    miniCtx.fill();
+  }
+  miniCtx.save();
+  miniCtx.translate(W / 2, W / 2);
+  miniCtx.rotate(-heading + Math.PI);
+  miniCtx.fillStyle = '#ff7a45';
+  miniCtx.strokeStyle = '#fff';
+  miniCtx.lineWidth = 2;
+  miniCtx.beginPath();
+  miniCtx.moveTo(0, -11);
+  miniCtx.lineTo(7, 8);
+  miniCtx.lineTo(0, 4);
+  miniCtx.lineTo(-7, 8);
+  miniCtx.closePath();
+  miniCtx.fill();
+  miniCtx.stroke();
+  miniCtx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Main loop
+// ---------------------------------------------------------------------------
+const clock = new THREE.Clock();
+let heading = Math.PI; // cat faces -z (north) initially
+let frames = 0, fpsT = 0, fps = 0;
+let simTime = 0;
+const camTarget = new THREE.Vector3();
+
+function tick() {
+  const realDt = clock.getDelta();
+  // cap long stalls (tab switch) but keep slow devices walking at true speed
+  const dt = Math.min(0.25, realDt);
+  simTime += dt;
+  // input → desired direction in camera space
+  let ix = 0, iz = 0;
+  if (keys.has('KeyW') || keys.has('ArrowUp')) iz -= 1;
+  if (keys.has('KeyS') || keys.has('ArrowDown')) iz += 1;
+  if (keys.has('KeyA') || keys.has('ArrowLeft')) ix -= 1;
+  if (keys.has('KeyD') || keys.has('ArrowRight')) ix += 1;
+  ix += joyVec.x;
+  iz += joyVec.y;
+  const mag = Math.min(1, Math.hypot(ix, iz));
+  const running = keys.has('ShiftLeft') || keys.has('ShiftRight') || runHeld || Math.hypot(joyVec.x, joyVec.y) > 0.95;
+  const maxSpeed = running ? 7 : 2.4;
+  let moved = 0;
+  if (mag > 0.08 && grid) {
+    // camera-relative: forward is away from the camera
+    const fwdX = -Math.sin(camYaw), fwdZ = -Math.cos(camYaw);
+    const rgtX = -fwdZ, rgtZ = fwdX;
+    let dx = (fwdX * -iz + rgtX * ix), dz = (fwdZ * -iz + rgtZ * ix);
+    const l = Math.hypot(dx, dz);
+    dx /= l; dz /= l;
+    // turn smoothly toward the movement direction
+    const want = Math.atan2(dx, dz);
+    let diff = want - heading;
+    diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+    heading += diff * Math.min(1, dt * 10);
+    const p = cat.root.position;
+    const r = 0.45;
+    const lim = (data?.half ?? 300) + 40;
+    const inBounds = (x: number, z: number) => Math.abs(x) < lim && Math.abs(z) < lim;
+    const ox = p.x, oz = p.z;
+    // sub-steps of at most 0.25 m so fast movement on slow frames can't tunnel through walls
+    const total = maxSpeed * mag * dt;
+    const n = Math.max(1, Math.ceil(total / 0.25));
+    const step = total / n;
+    for (let i = 0; i < n; i++) {
+      const nx = p.x + dx * step, nz = p.z + dz * step;
+      if (!grid.blocked(nx, nz, r) && inBounds(nx, nz)) { p.x = nx; p.z = nz; }
+      else if (!grid.blocked(nx, p.z, r) && inBounds(nx, p.z)) p.x = nx; // slide along walls
+      else if (!grid.blocked(p.x, nz, r) && inBounds(p.x, nz)) p.z = nz;
+      else break;
+    }
+    moved = Math.hypot(p.x - ox, p.z - oz) / dt;
+  }
+  cat.root.rotation.y = heading;
+  cat.update(dt, moved);
+
+  // camera follows behind, gently
+  const p = cat.root.position;
+  camTarget.lerp(new THREE.Vector3(p.x, 0.6, p.z), Math.min(1, dt * 8));
+  const cd = camDist * Math.cos(camPitch);
+  camera.position.set(
+    camTarget.x + Math.sin(camYaw) * cd,
+    camTarget.y + Math.sin(camPitch) * camDist + 0.4,
+    camTarget.z + Math.cos(camYaw) * cd
+  );
+  camera.lookAt(camTarget.x, camTarget.y + 0.3, camTarget.z);
+
+  // sun & shadow box follow the player
+  sun.position.set(p.x - 60, 110, p.z + 40);
+  sun.target.position.set(p.x, 0, p.z);
+
+  // kiosks
+  nearKiosk = null;
+  const t = clock.elapsedTime;
+  for (const k of kiosks) {
+    const d = Math.hypot(k.pos.x - p.x, k.pos.z - p.z);
+    (k.ring.material as THREE.MeshBasicMaterial).opacity = 0.35 + Math.sin(t * 3) * 0.15 + (d < 2.6 ? 0.35 : 0);
+    if (d < 2.6) nearKiosk = k;
+  }
+  const prompt = $('prompt');
+  if (nearKiosk) {
+    $('promptText').innerHTML = `<b>${nearKiosk.label}</b><br>${isTouch ? 'แตะปุ่มเพื่อเข้าเล่น' : 'กด E หรือคลิกปุ่มเพื่อเข้าเล่น'}`;
+    prompt.style.display = 'block';
+  } else prompt.style.display = 'none';
+
+  // place-name labels: show only nearby ones
+  for (const l of labels) {
+    const d = Math.hypot(l.pos.x - p.x, l.pos.z - p.z);
+    l.sprite.visible = d < 110;
+    const s = Math.max(1.6, d * 0.06);
+    const ratio = l.sprite.userData.ratio as number;
+    l.sprite.scale.set(ratio * s, s, 1);
+  }
+
+  drawMini(p.x, p.z, heading);
+  renderer.render(scene, camera);
+
+  frames++;
+  fpsT += realDt;
+  if (fpsT > 1) { fps = Math.round(frames / fpsT); frames = 0; fpsT = 0; }
+  if (DEBUG) {
+    const w = window as unknown as Record<string, unknown>;
+    w.__city = { fps, pos: [p.x, p.z], counts: city?.counts, near: nearKiosk?.label ?? null, heading, camYaw, dt, simTime, speed: moved };
+    w.__cityBlocked = (x: number, z: number) => grid?.blocked(x, z, 0.45);
+    w.__cityTeleport = (x: number, z: number) => { p.x = x; p.z = z; camTarget.set(x, 0.6, z); };
+    w.__cityKiosks = kiosks.map((k) => [k.pos.x, k.pos.z, k.label]);
+  }
+  requestAnimationFrame(tick);
+}
+
+async function start() {
+  const loading = $('loading');
+  const retry = $('retryBtn');
+  const t0 = performance.now();
+  try {
+    data = await loadCity();
+  } catch (e) {
+    $('spinner').style.display = 'none';
+    $('loadTitle').textContent = 'โหลดแผนที่ไม่สำเร็จ';
+    $('loadText').textContent = (e as Error).message || 'กรุณาลองใหม่อีกครั้ง';
+    retry.style.display = 'inline-block';
+    retry.onclick = () => location.reload();
+    return;
+  }
+  $('loadText').textContent = `กำลังสร้างอาคาร ${data.b.length.toLocaleString('th-TH')} หลัง และถนน ${data.r.length.toLocaleString('th-TH')} เส้น...`;
+  await new Promise((r) => setTimeout(r, 30));
+
+  city = buildCity(data, quality);
+  scene.add(city.group);
+  grid = new CollisionGrid(city);
+  $('placeName').textContent = data.name;
+
+  // spawn just outside the gate (east side, on Tha Phae road) and place kiosks around it
+  const spawn = findFree(18, 0);
+  cat.root.position.set(spawn.x, 0, spawn.y);
+  camTarget.set(spawn.x, 0.6, spawn.y);
+  const kioskDefs: Array<[number, string, string]> = [
+    [0, 'หมากรุกสากล', '#a16207'],
+    [1, 'หมากรุกไทย', '#b91c1c'],
+    [2, 'มินิเกม 3D', '#1d4ed8'],
+    [3, 'เล่นออนไลน์', '#047857'],
+  ];
+  for (const [i, label, color] of kioskDefs) {
+    const ang = Math.PI / 4 + (i * Math.PI) / 2;
+    const k = findFree(spawn.x + Math.cos(ang) * 7, spawn.y + Math.sin(ang) * 7);
+    addKiosk(k.x, k.y, label, color);
+  }
+
+  // place-name labels (de-duplicated, nearest first)
+  const seen = new Set<string>();
+  const pois = data.p
+    .filter(([, , n]) => (seen.has(n) ? false : (seen.add(n), true)))
+    .sort((a, b) => Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1]))
+    .slice(0, 40);
+  for (const [x, z, n] of pois) {
+    const sp = textSprite(n, { size: 36, fg: '#ffffff' });
+    sp.userData.ratio = sp.scale.x / sp.scale.y;
+    sp.position.set(x, 9, z);
+    scene.add(sp);
+    labels.push({ sprite: sp, pos: sp.position });
+  }
+
+  drawMiniBase(data, city);
+  applyQuality();
+  loading.style.display = 'none';
+  if (DEBUG) console.log('city ready', city.counts, Math.round(performance.now() - t0) + 'ms');
+  canvas.focus();
+  requestAnimationFrame(tick);
+}
+
+resize();
+start();
