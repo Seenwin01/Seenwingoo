@@ -1,6 +1,7 @@
 import type { GameId } from './boardGame.ts';
 
 export type MiniGameId =
+  | 'towerdefense'
   | 'connect4'
   | 'gomoku'
   | 'dotsboxes'
@@ -23,6 +24,16 @@ export interface MiniGameMeta {
 }
 
 export const MINI_GAME_CATALOG: Record<MiniGameId, MiniGameMeta> = {
+  towerdefense: {
+    id: 'towerdefense',
+    nameTh: 'Realm Defense 3D · ป้องกันป้อมแฟนตาซี',
+    subtitleTh: '3D Tower Defense · แนว Watcher of Realms',
+    rulesSummaryTh: 'วางฮีโร่ 4 สาย (พลธนู จอมเวท ปืนใหญ่ อัศวิน) บนแท่นหินรอบเส้นทางเพื่อป้องกันคริสตัลหลวงจากกองทัพมอนสเตอร์ 8 เวฟ อัปเกรดฮีโร่และปล่อยสกิลอุกกาบาตพิพากษา',
+    durationLabel: '2–5 นาที',
+    supportsTwoPlayer: false,
+    scoreLabelTh: 'คะแนนสูงสุด',
+    accentHex: '#a855f7',
+  },
   connect4: {
     id: 'connect4',
     nameTh: 'Connect 4 · เรียง 4 ชนะ',
@@ -96,6 +107,7 @@ export const MINI_GAME_CATALOG: Record<MiniGameId, MiniGameMeta> = {
 };
 
 export const MINI_GAME_ORDER: MiniGameId[] = [
+  'towerdefense',
   'connect4',
   'gomoku',
   'dotsboxes',

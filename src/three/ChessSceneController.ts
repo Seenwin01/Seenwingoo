@@ -14,8 +14,10 @@ import {
   createContactShadowTexture,
   createCoordTexture,
   createGlowParticleTexture,
+  shouldShowTopBadge,
 } from './textures';
 import { createPieceGeometryCache, type PieceMaterials } from './pieceGeometry';
+import { createTopReliefCache, type TopReliefCache } from './topReliefGeometry';
 
 const SQUARE_SIZE = 1.05;
 const BOARD_SPAN = SQUARE_SIZE * 8;
@@ -97,6 +99,7 @@ interface PendingCaptureImpact {
 export interface ChessSceneCallbacks {
   onSquareClick: (square: Square) => void;
   onWebGLContextLost?: () => void;
+  onWebGLContextRestored?: () => void;
 }
 
 export class ChessSceneController {
@@ -110,6 +113,8 @@ export class ChessSceneController {
 
   private frameId = 0;
   private disposed = false;
+  private paused = false;
+  private contextLost = false;
   private lastTime = performance.now();
 
   // Board & Materials
@@ -160,6 +165,11 @@ export class ChessSceneController {
     targetLook: new THREE.Vector3(0, 0, 0),
   };
   private orbitMode = false;
+  private activePreset: CameraPreset | null = 'orbit';
+  private boardLocked = false;
+  private lastCamAzimuth = 0;
+  private currentTopRelief = 0;
+  private topReliefCache: TopReliefCache;
 
   // Particle, Shockwave & Impact FX
   private readonly MAX_PARTICLES = 240;
@@ -186,6 +196,8 @@ export class ChessSceneController {
   private onPointerMoveBound: (e: PointerEvent) => void;
   private onPointerUpBound: (e: PointerEvent) => void;
   private onContextLostBound: (e: Event) => void;
+  private onContextRestoredBound: () => void;
+  private onVisibilityChangeBound: () => void;
   private lastHoverRaycast = 0;
 
   private disposableMaterials: THREE.Material[] = [];
@@ -219,7 +231,7 @@ export class ChessSceneController {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 0.96;
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
     );
@@ -234,9 +246,10 @@ export class ChessSceneController {
     this.scene.background = new THREE.Color(0x0b0d11);
     this.scene.fog = new THREE.FogExp2(0x0b0d11, 0.024);
 
-    // 4. Studio Environment Reflections
+    // 4. Studio Environment Reflections (kept gentle so the board never catches ceiling lamp glare)
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.28;
     pmremGenerator.dispose();
 
     // 5. Camera & Controls
@@ -248,10 +261,10 @@ export class ChessSceneController {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.065;
-    this.controls.minPolarAngle = 0.08;
+    this.controls.minPolarAngle = 0.02;
     this.controls.maxPolarAngle = Math.PI / 2.15;
     this.controls.minDistance = 5.2;
-    this.controls.maxDistance = 17.5;
+    this.controls.maxDistance = 32;
     this.controls.enablePan = false;
     this.controls.autoRotateSpeed = 0.55;
     this.controls.target.set(0, 0, 0);
@@ -259,6 +272,7 @@ export class ChessSceneController {
     // Cancel camera preset transitions if user manually grabs the view
     this.controls.addEventListener('start', () => {
       this.cameraTransition.active = false;
+      this.activePreset = null;
     });
 
     // 6. Lighting Rig (3-Point Warm/Cool Contrast)
@@ -268,6 +282,8 @@ export class ChessSceneController {
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.boardTextures = createBoardTextures(maxAniso);
     Object.values(this.boardTextures).forEach((t) => this.disposableTextures.push(t));
+
+    this.topReliefCache = createTopReliefCache();
 
     this.pieceCache = createPieceGeometryCache();
     this.pieceMaterials = {
@@ -301,24 +317,28 @@ export class ChessSceneController {
 
     this.lightTileMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.38,
-      metalness: 0.04,
+      roughness: 0.88,
+      metalness: 0.0,
+      envMapIntensity: 0.16,
     });
     this.darkTileMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.34,
-      metalness: 0.06,
+      roughness: 0.86,
+      metalness: 0.0,
+      envMapIntensity: 0.16,
     });
     this.frameMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.boardTextures.mahoganyTex,
-      roughness: 0.36,
-      metalness: 0.08,
+      roughness: 0.84,
+      metalness: 0.02,
+      envMapIntensity: 0.2,
     });
     this.brassMat = new THREE.MeshStandardMaterial({
-      color: 0xd4af53,
-      metalness: 0.9,
-      roughness: 0.22,
+      color: 0xc9a64c,
+      metalness: 0.82,
+      roughness: 0.36,
+      envMapIntensity: 0.55,
     });
 
     this.disposableMaterials.push(
@@ -446,10 +466,24 @@ export class ChessSceneController {
     this.onPointerUpBound = this.handlePointerUp.bind(this);
     this.onContextLostBound = (e: Event) => {
       e.preventDefault();
+      this.contextLost = true;
       this.callbacks.onWebGLContextLost?.();
+    };
+    this.onContextRestoredBound = () => {
+      this.contextLost = false;
+      this.lastTime = performance.now();
+      this.callbacks.onWebGLContextRestored?.();
+      this.scheduleNextTick();
+    };
+    this.onVisibilityChangeBound = () => {
+      if (!document.hidden && !this.paused && !this.contextLost && !this.disposed) {
+        this.lastTime = performance.now();
+        this.scheduleNextTick();
+      }
     };
 
     window.addEventListener('resize', this.onResizeBound);
+    document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(this.onResizeBound);
       this.resizeObserver.observe(this.container);
@@ -459,6 +493,7 @@ export class ChessSceneController {
     dom.addEventListener('pointermove', this.onPointerMoveBound);
     dom.addEventListener('pointerup', this.onPointerUpBound);
     dom.addEventListener('webglcontextlost', this.onContextLostBound);
+    dom.addEventListener('webglcontextrestored', this.onContextRestoredBound);
 
     // 12. Start Render Loop
     this.lastTime = performance.now();
@@ -466,17 +501,17 @@ export class ChessSceneController {
   }
 
   private setupLighting() {
-    // Cool ambient hemisphere contrast
-    const hemi = new THREE.HemisphereLight(0xbcd0f0, 0x2a1f18, 0.55);
+    // Even, soft natural hemisphere daylight so all 64 squares read uniformly without a bright lamp cone
+    const hemi = new THREE.HemisphereLight(0xdce6f5, 0x3b3228, 0.95);
     this.scene.add(hemi);
 
-    // Warm key directional light with tight orthographic shadows
-    const keyLight = new THREE.DirectionalLight(0xfff1d6, 2.2);
-    keyLight.position.set(6.5, 11.5, 7.5);
+    // Gentle directional key light for crisp piece shadows without creating a board glare hotspot
+    const keyLight = new THREE.DirectionalLight(0xfff6e8, 1.32);
+    keyLight.position.set(8.5, 13.5, 8.5);
     keyLight.castShadow = !this.isSoftwareGl;
     keyLight.shadow.mapSize.set(2048, 2048);
     keyLight.shadow.camera.near = 2;
-    keyLight.shadow.camera.far = 28;
+    keyLight.shadow.camera.far = 32;
     const d = 6.8;
     keyLight.shadow.camera.left = -d;
     keyLight.shadow.camera.right = d;
@@ -486,26 +521,25 @@ export class ChessSceneController {
     keyLight.shadow.normalBias = 0.02;
     this.scene.add(keyLight);
 
-    // Cool fill light from opposite side
-    const fillLight = new THREE.DirectionalLight(0x9bb8e8, 0.72);
-    fillLight.position.set(-7.5, 5.5, -5.0);
+    // Balanced cool fill light from opposite side
+    const fillLight = new THREE.DirectionalLight(0xc2d2ea, 0.62);
+    fillLight.position.set(-7.5, 6.5, -5.0);
     this.scene.add(fillLight);
 
-    // Warm gold rim light from back to trace Staunton silhouettes
-    const rimLight = new THREE.SpotLight(0xffcf87, 38, 28, Math.PI / 4, 0.55, 1.5);
-    rimLight.position.set(-2.5, 8.2, -9.2);
-    rimLight.target.position.set(0, 0.5, 0);
+    // Soft wide directional rim light (replaces harsh SpotLight so there is no circular spotlight glow on the board)
+    const rimLight = new THREE.DirectionalLight(0xffe7c2, 0.38);
+    rimLight.position.set(-3.0, 9.0, -9.5);
     this.scene.add(rimLight);
-    this.scene.add(rimLight.target);
   }
 
   private buildEnvironmentAndBoard(maxAniso: number) {
-    // Ground tabletop plane
+    // Ground tabletop plane (matte charcoal so no bright light ring appears around the board)
     const tableGeo = new THREE.CylinderGeometry(28, 28, 0.4, 64);
     const tableMat = new THREE.MeshStandardMaterial({
       color: 0x101318,
-      roughness: 0.78,
-      metalness: 0.12,
+      roughness: 0.94,
+      metalness: 0.0,
+      envMapIntensity: 0.12,
     });
     this.disposableGeometries.push(tableGeo);
     this.disposableMaterials.push(tableMat);
@@ -759,57 +793,69 @@ export class ChessSceneController {
     if (theme === 'walnut') {
       this.lightTileMat.map = this.boardTextures.mapleTex;
       this.darkTileMat.map = this.boardTextures.walnutTex;
-      this.lightTileMat.roughness = 0.38;
-      this.darkTileMat.roughness = 0.34;
-      this.lightTileMat.metalness = 0.04;
-      this.darkTileMat.metalness = 0.06;
+      this.lightTileMat.roughness = 0.9;
+      this.darkTileMat.roughness = 0.88;
+      this.lightTileMat.metalness = 0.0;
+      this.darkTileMat.metalness = 0.0;
+      this.lightTileMat.envMapIntensity = 0.15;
+      this.darkTileMat.envMapIntensity = 0.15;
       this.frameMat.color.setHex(0xffffff);
-      this.brassMat.color.setHex(0xd4af53);
+      this.brassMat.color.setHex(0xc9a64c);
     } else if (theme === 'marble') {
       this.lightTileMat.map = this.boardTextures.whiteMarbleTex;
       this.darkTileMat.map = this.boardTextures.blackMarbleTex;
-      this.lightTileMat.roughness = 0.16;
-      this.darkTileMat.roughness = 0.14;
-      this.lightTileMat.metalness = 0.06;
-      this.darkTileMat.metalness = 0.08;
+      this.lightTileMat.roughness = 0.82;
+      this.darkTileMat.roughness = 0.8;
+      this.lightTileMat.metalness = 0.0;
+      this.darkTileMat.metalness = 0.0;
+      this.lightTileMat.envMapIntensity = 0.18;
+      this.darkTileMat.envMapIntensity = 0.18;
       this.frameMat.color.setHex(0x8c847c);
-      this.brassMat.color.setHex(0xd8c390);
+      this.brassMat.color.setHex(0xd1bc8a);
     } else if (theme === 'royal_gold') {
       this.lightTileMat.map = this.boardTextures.royalGoldLightTex;
       this.darkTileMat.map = this.boardTextures.royalGoldDarkTex;
-      this.lightTileMat.roughness = 0.22;
-      this.darkTileMat.roughness = 0.24;
-      this.lightTileMat.metalness = 0.18;
-      this.darkTileMat.metalness = 0.42;
+      this.lightTileMat.roughness = 0.76;
+      this.darkTileMat.roughness = 0.74;
+      this.lightTileMat.metalness = 0.06;
+      this.darkTileMat.metalness = 0.12;
+      this.lightTileMat.envMapIntensity = 0.22;
+      this.darkTileMat.envMapIntensity = 0.24;
       this.frameMat.color.setHex(0x7c5a24);
-      this.brassMat.color.setHex(0xf6cf68);
+      this.brassMat.color.setHex(0xe5bf5e);
     } else if (theme === 'dark_kingdom') {
       this.lightTileMat.map = this.boardTextures.obsidianLightTex;
       this.darkTileMat.map = this.boardTextures.obsidianDarkTex;
-      this.lightTileMat.roughness = 0.24;
-      this.darkTileMat.roughness = 0.18;
-      this.lightTileMat.metalness = 0.28;
-      this.darkTileMat.metalness = 0.34;
+      this.lightTileMat.roughness = 0.8;
+      this.darkTileMat.roughness = 0.78;
+      this.lightTileMat.metalness = 0.06;
+      this.darkTileMat.metalness = 0.08;
+      this.lightTileMat.envMapIntensity = 0.2;
+      this.darkTileMat.envMapIntensity = 0.2;
       this.frameMat.color.setHex(0x2d313d);
-      this.brassMat.color.setHex(0xa8b4c7);
+      this.brassMat.color.setHex(0x9aa6ba);
     } else if (theme === 'frozen_empire') {
       this.lightTileMat.map = this.boardTextures.frozenLightTex;
       this.darkTileMat.map = this.boardTextures.frozenDarkTex;
-      this.lightTileMat.roughness = 0.12;
-      this.darkTileMat.roughness = 0.16;
-      this.lightTileMat.metalness = 0.12;
-      this.darkTileMat.metalness = 0.22;
+      this.lightTileMat.roughness = 0.8;
+      this.darkTileMat.roughness = 0.78;
+      this.lightTileMat.metalness = 0.02;
+      this.darkTileMat.metalness = 0.04;
+      this.lightTileMat.envMapIntensity = 0.18;
+      this.darkTileMat.envMapIntensity = 0.18;
       this.frameMat.color.setHex(0x3b658f);
-      this.brassMat.color.setHex(0xbde2ff);
+      this.brassMat.color.setHex(0xb3d6f2);
     } else {
       this.lightTileMat.map = this.boardTextures.emeraldLightTex;
       this.darkTileMat.map = this.boardTextures.emeraldDarkTex;
-      this.lightTileMat.roughness = 0.35;
-      this.darkTileMat.roughness = 0.3;
-      this.lightTileMat.metalness = 0.04;
-      this.darkTileMat.metalness = 0.06;
+      this.lightTileMat.roughness = 0.88;
+      this.darkTileMat.roughness = 0.86;
+      this.lightTileMat.metalness = 0.0;
+      this.darkTileMat.metalness = 0.0;
+      this.lightTileMat.envMapIntensity = 0.15;
+      this.darkTileMat.envMapIntensity = 0.15;
       this.frameMat.color.setHex(0xc9b496);
-      this.brassMat.color.setHex(0xd4af53);
+      this.brassMat.color.setHex(0xc9a64c);
     }
     this.lightTileMat.needsUpdate = true;
     this.darkTileMat.needsUpdate = true;
@@ -886,28 +932,102 @@ export class ChessSceneController {
     this.pieceMaterials.feltBase.needsUpdate = true;
   }
 
-  public setCameraPreset(preset: CameraPreset) {
-    this.orbitMode = preset === 'orbit';
-    this.controls.autoRotate = false;
+  public setBoardLocked(locked: boolean) {
+    this.boardLocked = locked;
+    this.controls.enableRotate = !locked;
+    this.controls.enableZoom = !locked;
+    this.controls.enablePan = false;
+    if (locked) {
+      this.orbitMode = false;
+      this.controls.autoRotate = false;
+      this.cameraTransition.active = false;
+    }
+  }
+
+  public setPaused(paused: boolean) {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    if (paused) {
+      cancelAnimationFrame(this.frameId);
+      clearTimeout(this.frameId);
+      this.frameId = 0;
+    } else if (!this.disposed && !this.contextLost) {
+      this.lastTime = performance.now();
+      this.scheduleNextTick();
+    }
+  }
+
+  private scheduleNextTick() {
+    if (this.disposed || this.paused || this.contextLost || document.hidden) return;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    if (this.isSoftwareGl) {
+      this.frameId = window.setTimeout(this.tick, 16);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  }
+
+  private buildPieceWithRelief(type: UnifiedPieceCode, color: Color): THREE.Group {
+    const body = this.pieceCache.buildPiece(type, color, this.pieceMaterials);
+    if (!shouldShowTopBadge(type)) {
+      return body;
+    }
+
+    const wrapper = new THREE.Group();
+    body.name = 'pieceBodyPivot';
+    wrapper.add(body);
+
+    const reliefPivot = new THREE.Group();
+    reliefPivot.name = 'topBadgePivot';
+    reliefPivot.position.set(0, 0.015, 0);
+    const medallion = this.topReliefCache.buildMedallion(type, color);
+    reliefPivot.add(medallion);
+    reliefPivot.visible = this.currentTopRelief > 0.03;
+    wrapper.add(reliefPivot);
+
+    return wrapper;
+  }
+
+  private computePresetPosition(preset: CameraPreset, out: THREE.Vector3): THREE.Vector3 {
+    const aspect = Math.max(0.38, this.camera.aspect || 1);
+    const halfFovV = THREE.MathUtils.degToRad(this.camera.fov / 2);
+    const tanV = Math.tan(halfFovV);
+    const tanH = tanV * aspect;
+
+    // Exact tight full-screen fit covering the 8x8 cabinet + slight brass frame breathing margin
+    const halfBoard = BOARD_SPAN / 2 + 0.55;
+    const distTopV = halfBoard / (tanV * 0.92);
+    const distTopH = halfBoard / (tanH * 0.94);
+    const topY = THREE.MathUtils.clamp(Math.max(distTopV, distTopH), 11.2, 30);
+
+    // Angled 3D fit (widens gracefully on portrait phones and iPads so edge files never clip)
+    const angleScale = aspect < 1 ? Math.min(2.15, (1.02 / aspect) * 0.94) : aspect < 1.35 ? 1.08 : 0.96;
 
     if (preset === 'orbit') {
-      this.cameraTransition.active = true;
-      this.cameraTransition.targetPos.set(6.4, 6.2, 6.8);
-      this.cameraTransition.targetLook.set(0, 0, 0);
-      return;
+      return out.set(6.4 * angleScale, 6.2 * angleScale, 6.8 * angleScale);
     }
+    if (preset === 'top') {
+      return out.set(0, topY, 0.08);
+    }
+    if (preset === 'white') {
+      return out.set(0, 6.0 * angleScale, 8.3 * angleScale);
+    }
+    if (preset === 'black') {
+      return out.set(0, 6.0 * angleScale, -8.3 * angleScale);
+    }
+    // classic
+    return out.set(0, 6.9 * angleScale, 7.9 * angleScale);
+  }
+
+  public setCameraPreset(preset: CameraPreset) {
+    this.activePreset = preset;
+    this.orbitMode = preset === 'orbit' && !this.boardLocked;
+    this.controls.autoRotate = false;
 
     this.cameraTransition.active = true;
     this.cameraTransition.targetLook.set(0, 0, 0);
-    if (preset === 'classic') {
-      this.cameraTransition.targetPos.set(0, 7.2, 8.2);
-    } else if (preset === 'white') {
-      this.cameraTransition.targetPos.set(0, 6.2, 8.7);
-    } else if (preset === 'black') {
-      this.cameraTransition.targetPos.set(0, 6.2, -8.7);
-    } else if (preset === 'top') {
-      this.cameraTransition.targetPos.set(0, 12.6, 0.08);
-    }
+    this.computePresetPosition(preset, this.cameraTransition.targetPos);
   }
 
   public syncBoard(
@@ -972,7 +1092,7 @@ export class ChessSceneController {
       if (lastMove.isPlacement) {
         const spec = desired.get(lastMove.to);
         if (spec) {
-          const group = this.pieceCache.buildPiece(spec.type, spec.color, this.pieceMaterials);
+          const group = this.buildPieceWithRelief(spec.type, spec.color);
           const toPos = squareToWorld(lastMove.to, new THREE.Vector3());
           const fromPos = toPos.clone();
           fromPos.y = 0.78;
@@ -1061,11 +1181,7 @@ export class ChessSceneController {
           if (mover.type !== targetSpec.type) {
             // Promotion (Chess / Makruk Bia Ngai / Checkers King): replace mesh cleanly
             this.piecesGroup.remove(mover.group);
-            const promotedGroup = this.pieceCache.buildPiece(
-              targetSpec.type,
-              targetSpec.color,
-              this.pieceMaterials
-            );
+            const promotedGroup = this.buildPieceWithRelief(targetSpec.type, targetSpec.color);
             const fromPos = mover.group.position.clone();
             const toPos = squareToWorld(lastMove.to, new THREE.Vector3());
             promotedGroup.position.copy(fromPos);
@@ -1146,7 +1262,7 @@ export class ChessSceneController {
         this.pieceEntries.delete(sq);
         nextEntries.set(sq, existing);
       } else {
-        const group = this.pieceCache.buildPiece(spec.type, spec.color, this.pieceMaterials);
+        const group = this.buildPieceWithRelief(spec.type, spec.color);
         squareToWorld(sq, group.position);
         this.tagPieceGroup(group, sq);
         this.piecesGroup.add(group);
@@ -1231,6 +1347,13 @@ export class ChessSceneController {
     const z = (3.5 - row) * 0.66;
 
     this.piecesGroup.remove(entry.group);
+    const bodyPivot = entry.group.getObjectByName('pieceBodyPivot');
+    if (bodyPivot) {
+      bodyPivot.visible = true;
+      bodyPivot.scale.set(1, 1, 1);
+    }
+    const badgePivot = entry.group.getObjectByName('topBadgePivot');
+    if (badgePivot) badgePivot.visible = false;
     entry.group.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
         child.userData.square = undefined;
@@ -1425,7 +1548,7 @@ export class ChessSceneController {
         this.renderer.domElement.style.cursor = 'pointer';
       } else {
         this.hoverHighlight.visible = false;
-        this.renderer.domElement.style.cursor = 'grab';
+        this.renderer.domElement.style.cursor = this.boardLocked ? 'default' : 'grab';
       }
     }
   }
@@ -1445,9 +1568,14 @@ export class ChessSceneController {
     if (this.disposed) return;
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
-    this.camera.aspect = width / height;
+    this.camera.aspect = width / Math.max(1, height);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    if (this.activePreset) {
+      this.computePresetPosition(this.activePreset, this.cameraTransition.targetPos);
+      this.cameraTransition.targetLook.set(0, 0, 0);
+      this.cameraTransition.active = true;
+    }
   }
 
   private updateAnimations(dt: number, elapsedSec: number) {
@@ -1477,11 +1605,54 @@ export class ChessSceneController {
 
       if (this.camera.position.distanceTo(this.cameraTransition.targetPos) < 0.05) {
         this.cameraTransition.active = false;
-        this.controls.autoRotate = this.orbitMode && !this.isSoftwareGl;
+        this.controls.autoRotate = this.orbitMode && !this.boardLocked && !this.isSoftwareGl;
       }
     }
 
     this.controls.update();
+
+    // Raised 3D embossed relief medallions: smoothly morph standing pieces into square-centered 3D medallions when viewing from overhead/vertical
+    const dxCam = this.camera.position.x - this.controls.target.x;
+    const dyCam = this.camera.position.y - this.controls.target.y;
+    const dzCam = this.camera.position.z - this.controls.target.z;
+    const camDist = Math.max(0.01, Math.hypot(dxCam, dyCam, dzCam));
+    const polarAngle = Math.acos(THREE.MathUtils.clamp(dyCam / camDist, -1, 1));
+    const rawRelief = THREE.MathUtils.clamp((0.84 - polarAngle) / 0.34, 0, 1);
+    const targetRelief = rawRelief * rawRelief * (3 - 2 * rawRelief);
+    this.currentTopRelief = THREE.MathUtils.damp(
+      this.currentTopRelief,
+      targetRelief,
+      11,
+      dt
+    );
+    if (Math.hypot(dxCam, dzCam) > 0.03) {
+      this.lastCamAzimuth = Math.atan2(dxCam, dzCam);
+    }
+    const r = this.currentTopRelief;
+    const showRelief = r > 0.03;
+    const showBody = r < 0.78;
+    const reliefXZ = 0.62 + 0.38 * r;
+    const reliefY = Math.max(0.08, r);
+    const bodyXZ = 1 - 0.14 * r;
+    const bodyY = Math.max(0.06, 1 - r * 1.15);
+
+    this.pieceEntries.forEach((entry) => {
+      const badgePivot = entry.group.getObjectByName('topBadgePivot');
+      const bodyPivot = entry.group.getObjectByName('pieceBodyPivot');
+      if (bodyPivot) {
+        bodyPivot.visible = showBody;
+        if (showBody) {
+          bodyPivot.scale.set(bodyXZ, bodyY, bodyXZ);
+        }
+      }
+      if (badgePivot) {
+        badgePivot.visible = showRelief;
+        if (showRelief) {
+          badgePivot.scale.set(reliefXZ, reliefY, reliefXZ);
+          badgePivot.rotation.y = this.lastCamAzimuth - entry.group.rotation.y;
+        }
+      }
+    });
 
     // Piece movement arcs, Othello disc flips & selected hover lift
     this.pieceEntries.forEach((entry, sq) => {
@@ -1691,7 +1862,10 @@ export class ChessSceneController {
   }
 
   private tick = () => {
-    if (this.disposed) return;
+    if (this.disposed || this.paused || this.contextLost || document.hidden) {
+      this.frameId = 0;
+      return;
+    }
 
     const now = performance.now();
     const rawDt = (now - this.lastTime) / 1000;
@@ -1729,6 +1903,7 @@ export class ChessSceneController {
     clearTimeout(this.frameId);
 
     window.removeEventListener('resize', this.onResizeBound);
+    document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     const dom = this.renderer.domElement;
@@ -1736,9 +1911,11 @@ export class ChessSceneController {
     dom.removeEventListener('pointermove', this.onPointerMoveBound);
     dom.removeEventListener('pointerup', this.onPointerUpBound);
     dom.removeEventListener('webglcontextlost', this.onContextLostBound);
+    dom.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
 
     this.controls.dispose();
     this.pieceCache.dispose();
+    this.topReliefCache.dispose();
     this.disposableGeometries.forEach((g) => g.dispose());
     this.disposableMaterials.forEach((m) => m.dispose());
     this.disposableTextures.forEach((t) => t.dispose());

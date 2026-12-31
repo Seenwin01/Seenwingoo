@@ -4,10 +4,13 @@ import type { Color, PieceSymbol, Square } from 'chess.js';
 import { soundEngine } from './audio/soundEngine.ts';
 import { GameHUD } from './components/GameHUD.tsx';
 import { MiniGameCanvas3D, type MiniGameFinishPayload } from './components/MiniGameCanvas3D.tsx';
+import { TowerDefense3D } from './components/TowerDefense3D.tsx';
 import { GameOverModal, PromotionModal } from './components/Modals.tsx';
 import { PlatformPanels, type HubTabId } from './components/PlatformPanels.tsx';
 import { OfflineBanner } from './components/PWAInstallButton.tsx';
 import { TitleOverlay } from './components/TitleOverlay.tsx';
+import { SongWatHub3D } from './components/SongWatHub3D.tsx';
+import type { SongWatStation } from './data/songwatMapData.ts';
 import { DAILY_QUESTS } from './data/progressionCatalog.ts';
 import {
   BoardGameSession,
@@ -177,6 +180,7 @@ export default function App() {
   const [miniBestScores, setMiniBestScores] = useState<MiniBestScores>(() =>
     loadMiniGameBestScores()
   );
+  const [songWatOpen, setSongWatOpen] = useState(false);
 
   // Core Game State
   const [phase, setPhase] = useState<GamePhase>('TITLE');
@@ -195,8 +199,9 @@ export default function App() {
   const [gameOver, setGameOver] = useState<UnifiedGameOverState | null>(null);
 
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('orbit');
+  const [boardLocked, setBoardLocked] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [dockCollapsed, setDockCollapsed] = useState(true);
   const [webglLost, setWebglLost] = useState(false);
 
   const [clocks, setClocks] = useState<{ w: number; b: number }>({ w: 600, b: 600 });
@@ -918,6 +923,7 @@ export default function App() {
       {
         onSquareClick: (sq) => onSquareClickRef.current(sq),
         onWebGLContextLost: () => setWebglLost(true),
+        onWebGLContextRestored: () => setWebglLost(false),
       },
       initialProfile.equippedBoardTheme,
       initialProfile.equippedPieceSkin
@@ -1000,12 +1006,25 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Pause background 3D chess renderer while a mini-game or Song Wat 3D hub WebGL canvas is active (prevents double-context GPU crashes)
+  useEffect(() => {
+    const other3DActive = songWatOpen || Boolean(activeMiniGame && phase !== 'TITLE');
+    sceneRef.current?.setPaused(other3DActive);
+  }, [activeMiniGame, phase, songWatOpen]);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (phaseRef.current !== 'PLAYING') return;
       if (e.key === 'h' || e.key === 'H') {
         setDockCollapsed((prev) => !prev);
+      } else if (e.key === 'l' || e.key === 'L') {
+        setBoardLocked((prev) => {
+          const next = !prev;
+          sceneRef.current?.setBoardLocked(next);
+          soundEngine.playSelect();
+          return next;
+        });
       } else if (e.key === 'Escape') {
         if (!sessionRef.current.getChainSquare()) {
           clearSelection();
@@ -1252,12 +1271,32 @@ export default function App() {
     [clearTimers]
   );
 
+  const handleSelectSongWatStation = useCallback(
+    (station: SongWatStation) => {
+      setSongWatOpen(false);
+      if (station.kind === 'mini') {
+        handleStartMiniGame(station.gameId as MiniGameId, true);
+      } else {
+        const nextCfg: UnifiedGameConfig = {
+          ...configRef.current,
+          gameId: station.gameId as UnifiedGameConfig['gameId'],
+          mode: 'ai',
+        };
+        setConfig(nextCfg);
+        configRef.current = nextCfg;
+        startNewGame(nextCfg);
+      }
+    },
+    [handleStartMiniGame, startNewGame]
+  );
+
   const handleMiniGameFinish = useCallback(
     (payload: MiniGameFinishPayload) => {
       if (
         payload.outcome === 'win' ||
         payload.gameId === 'game2048' ||
-        payload.gameId === 'towerstack'
+        payload.gameId === 'towerstack' ||
+        payload.gameId === 'towerdefense'
       ) {
         const updatedBest = saveMiniGameBestScore(
           payload.gameId,
@@ -1627,6 +1666,13 @@ export default function App() {
     sceneRef.current?.setCameraPreset(preset);
   };
 
+  const handleToggleBoardLock = () => {
+    const next = !boardLocked;
+    setBoardLocked(next);
+    sceneRef.current?.setBoardLocked(next);
+    soundEngine.playSelect();
+  };
+
   const handleBoardTheme = (theme: BoardTheme) => {
     setConfig((prev) => ({ ...prev, boardTheme: theme }));
     sceneRef.current?.setBoardTheme(theme);
@@ -1774,39 +1820,67 @@ export default function App() {
       <div
         ref={canvasMountRef}
         className={
-          activeMiniGame && phase !== 'TITLE'
+          songWatOpen || (activeMiniGame && phase !== 'TITLE')
             ? 'fixed inset-0 z-0 invisible pointer-events-none'
             : 'fixed inset-0 z-0'
         }
       />
 
-      {activeMiniGame && phase !== 'TITLE' && (
-        <MiniGameCanvas3D
-          key={activeMiniGame.runId}
-          gameId={activeMiniGame.id}
-          vsAI={activeMiniGame.vsAI}
-          bestScore={miniBestScores[activeMiniGame.id]}
+      {songWatOpen && (
+        <SongWatHub3D
           muted={muted}
           onToggleMute={handleToggleMute}
-          onFinish={handleMiniGameFinish}
-          onBackToMenu={handleBackToMenu}
+          onSelectStation={handleSelectSongWatStation}
+          onBackToMenu={() => setSongWatOpen(false)}
         />
       )}
 
+      {activeMiniGame && phase !== 'TITLE' &&
+        (activeMiniGame.id === 'towerdefense' ? (
+          <TowerDefense3D
+            key={activeMiniGame.runId}
+            bestScore={miniBestScores[activeMiniGame.id]}
+            muted={muted}
+            onToggleMute={handleToggleMute}
+            onFinish={handleMiniGameFinish}
+            onBackToMenu={handleBackToMenu}
+          />
+        ) : (
+          <MiniGameCanvas3D
+            key={activeMiniGame.runId}
+            gameId={activeMiniGame.id}
+            vsAI={activeMiniGame.vsAI}
+            bestScore={miniBestScores[activeMiniGame.id]}
+            muted={muted}
+            onToggleMute={handleToggleMute}
+            onFinish={handleMiniGameFinish}
+            onBackToMenu={handleBackToMenu}
+          />
+        ))}
+
       {webglLost && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0d11] p-6 text-center">
-          <div className="max-w-md rounded-2xl bg-[#141821] border border-white/15 p-6">
-            <h2 className="text-lg font-bold text-[#f6f1e6]">การแสดงผล 3 มิติถูกระงับชั่วคราว</h2>
-            <p className="text-xs text-[#b5aea0] mt-2">
-              กรุณารีเฟรชหน้าเว็บเพื่อกู้คืนบริบท WebGL สำหรับกระดานเกม
-            </p>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0b0d11]/95 p-6 text-center">
+          <div className="max-w-md rounded-2xl bg-[#141821] border border-white/15 p-6 space-y-4">
+            <div>
+              <h2 className="text-lg font-bold text-[#f6f1e6]">การแสดงผล 3 มิติถูกระงับชั่วคราว</h2>
+              <p className="text-xs text-[#b5aea0] mt-2">
+                หน่วยความจำกราฟิกเต็มชั่วคราว กดรีเฟรชด้านล่างเพื่อกลับเข้าเกมทันที
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="rounded-xl bg-[#d4af53] hover:bg-[#e2c064] px-5 py-2.5 text-xs font-bold text-[#111318] transition-colors cursor-pointer"
+            >
+              รีเฟรชเพื่อกู้คืนเกม
+            </button>
           </div>
         </div>
       )}
 
       <OfflineBanner />
 
-      {phase === 'TITLE' && (
+      {phase === 'TITLE' && !songWatOpen && (
         <TitleOverlay
           config={config}
           profile={profile}
@@ -1831,6 +1905,10 @@ export default function App() {
           onSignOut={handleSignOut}
           miniBestScores={miniBestScores}
           onStartMiniGame={handleStartMiniGame}
+          onOpenSongWat={() => {
+            soundEngine.playSelect();
+            setSongWatOpen(true);
+          }}
         />
       )}
 
@@ -1872,6 +1950,8 @@ export default function App() {
           onResign={handleResign}
           onBackToMenu={handleBackToMenu}
           onCopyBoardLink={() => copyShareUrl(true)}
+          boardLocked={boardLocked}
+          onToggleBoardLock={handleToggleBoardLock}
         />
       )}
 

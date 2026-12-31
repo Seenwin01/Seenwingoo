@@ -87,6 +87,26 @@ export class OnlineGameClient {
   private pingTimer: number | null = null;
   private manualClose = false;
   private retryAttempt = 0;
+  private lastPongAt = 0;
+  private networkListenersBound = false;
+
+  constructor() {
+    if (typeof window !== 'undefined' && !this.networkListenersBound) {
+      this.networkListenersBound = true;
+      const checkReconnect = () => {
+        if (this.manualClose || !this.activeRoomCode) return;
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+          this.scheduleReconnect(200);
+        } else {
+          this.sendRaw({ type: 'ping' });
+        }
+      };
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) checkReconnect();
+      });
+      window.addEventListener('online', checkReconnect);
+    }
+  }
 
   public setHandlers(handlers: OnlineClientHandlers) {
     this.handlers = handlers;
@@ -130,8 +150,22 @@ export class OnlineGameClient {
       this.ws = sock;
       let settled = false;
 
+      const connectTimeout = window.setTimeout(() => {
+        if (!settled && sock.readyState === WebSocket.CONNECTING) {
+          try {
+            sock.close();
+          } catch {
+            // ignore
+          }
+          settled = true;
+          reject(new Error('หมดเวลาเชื่อมต่อเซิร์ฟเวอร์'));
+        }
+      }, 10000);
+
       sock.addEventListener('open', () => {
+        window.clearTimeout(connectTimeout);
         this.retryAttempt = 0;
+        this.lastPongAt = Date.now();
         this.handlers.onStatusChange?.('connected');
         this.startHeartbeat();
         if (!settled) {
@@ -141,6 +175,7 @@ export class OnlineGameClient {
       });
 
       sock.addEventListener('message', (event) => {
+        this.lastPongAt = Date.now();
         try {
           const msg = JSON.parse(String(event.data)) as ServerEvent;
           if (msg.type === 'room:joined') {
@@ -183,11 +218,24 @@ export class OnlineGameClient {
 
   private startHeartbeat() {
     this.stopHeartbeat();
+    this.lastPongAt = Date.now();
     this.pingTimer = window.setInterval(() => {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.send(JSON.stringify({ type: 'ping' }));
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      if (Date.now() - this.lastPongAt > 50000) {
+        // Half-open dead mobile socket — force clean reconnect
+        try {
+          this.ws.close();
+        } catch {
+          // ignore
+        }
+        return;
       }
-    }, 20000);
+      try {
+        this.ws.send(JSON.stringify({ type: 'ping' }));
+      } catch {
+        // ignore
+      }
+    }, 15000);
   }
 
   private stopHeartbeat() {
@@ -197,9 +245,9 @@ export class OnlineGameClient {
     }
   }
 
-  private scheduleReconnect() {
+  private scheduleReconnect(overrideDelayMs?: number) {
     if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
-    const delay = Math.min(1000 * Math.pow(1.6, this.retryAttempt), 8000);
+    const delay = overrideDelayMs ?? Math.min(800 * Math.pow(1.6, this.retryAttempt), 6000);
     this.retryAttempt++;
     this.reconnectTimer = window.setTimeout(async () => {
       this.reconnectTimer = null;

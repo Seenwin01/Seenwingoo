@@ -7,10 +7,15 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  ChevronLeft,
+  ChevronRight,
   Flag,
   Home,
   Layers,
+  Lock,
   RotateCcw,
+  SlidersHorizontal,
+  Unlock,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -218,7 +223,12 @@ export function MiniGameCanvas3D({
   const [aiThinking, setAiThinking] = useState(false);
   const [finished, setFinished] = useState(false);
   const [perfectFlash, setPerfectFlash] = useState<string | null>(null);
+  const [boardLocked, setBoardLocked] = useState(false);
+  const [sideOpen, setSideOpen] = useState(false);
 
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const boardLockedRef = useRef(boardLocked);
+  boardLockedRef.current = boardLocked;
   const flagModeRef = useRef(flagMode);
   flagModeRef.current = flagMode;
   const finishedRef = useRef(finished);
@@ -311,6 +321,9 @@ export function MiniGameCanvas3D({
     controls.maxPolarAngle = Math.PI * 0.48;
     controls.minDistance = 5;
     controls.maxDistance = 26;
+    controls.enableRotate = !boardLockedRef.current && gameId !== 'game2048';
+    controls.enableZoom = !boardLockedRef.current;
+    controlsRef.current = controls;
 
     // 3-Point Royal Lighting
     const hemi = new THREE.HemisphereLight(0xfff4e0, 0x161b26, 0.65);
@@ -2212,6 +2225,7 @@ export function MiniGameCanvas3D({
       domEl.removeEventListener('pointerup', handlePointerUp);
       domEl.removeEventListener('contextmenu', handleContextMenu);
       window.removeEventListener('keydown', handleKeyDown);
+      controlsRef.current = null;
       controls.dispose();
       disposables.forEach((d) => {
         try {
@@ -2229,6 +2243,13 @@ export function MiniGameCanvas3D({
     };
   }, [gameId, vsAI, restartNonce]);
 
+  useEffect(() => {
+    const c = controlsRef.current;
+    if (!c) return;
+    c.enableRotate = !boardLocked && gameId !== 'game2048';
+    c.enableZoom = !boardLocked;
+  }, [boardLocked, gameId]);
+
   const meta = MINI_GAME_CATALOG[gameId];
   const mins = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
   const secs = String(elapsedSec % 60).padStart(2, '0');
@@ -2237,137 +2258,215 @@ export function MiniGameCanvas3D({
     <div className="fixed inset-0 z-10">
       <div ref={mountRef} className="w-full h-full touch-none" />
 
-      {/* Top HUD Bar */}
-      <div className="fixed top-3 left-3 right-3 z-20 pointer-events-none flex flex-wrap items-start justify-between gap-2">
-        <div className="pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#0e1116]/92 border border-[#d4af53]/30 shadow-xl">
-          <button
-            type="button"
-            onClick={onBackToMenu}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#1a202d] hover:bg-[#252e42] border border-white/10 text-xs font-semibold text-[#f3efe6] cursor-pointer"
-          >
-            <Home className="w-3.5 h-3.5 text-[#d4af53]" />
-            <span>หน้าหลัก</span>
-          </button>
-
-          <div className="h-6 w-px bg-white/12" />
-
-          <div>
-            <div className="text-xs font-bold text-[#f6f1e6]">{meta.nameTh}</div>
-            <div className="text-[11px] text-[#b8b0a0]">
+      {/* Ultra-compact Top Status Strip (safe-area aware, never covers the playfield) */}
+      <div
+        className="fixed left-2.5 right-2.5 z-20 pointer-events-none flex items-center justify-between gap-2"
+        style={{ top: 'max(0.45rem, env(safe-area-inset-top))' }}
+      >
+        <div className="pointer-events-auto flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-[#0e1116]/88 border border-[#d4af53]/25 shadow-lg max-w-full overflow-hidden">
+          <div className="min-w-0">
+            <div className="text-[11px] sm:text-xs font-bold text-[#f6f1e6] truncate">
+              {meta.nameTh}
+            </div>
+            <div className="text-[10px] sm:text-[11px] text-[#b8b0a0] truncate">
               {aiThinking ? 'AI กำลังตัดสินใจ...' : turnLabel}
             </div>
           </div>
-        </div>
-
-        <div className="pointer-events-auto flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#0e1116]/92 border border-white/12 shadow-xl text-xs">
-          <span className="font-mono-num font-bold text-[#f5d27a]">{scoreLabel}</span>
-          {bestScore !== undefined && (
-            <>
-              <span className="text-white/20">|</span>
-              <span className="font-mono-num text-[#34d399]">สถิติ: {bestScore}</span>
-            </>
-          )}
-          <span className="text-white/20">|</span>
-          <span className="font-mono-num text-[#d7d1c5]">
-            {mins}:{secs}
+          <span className="h-5 w-px bg-white/12 shrink-0" />
+          <span className="font-mono-num text-[11px] sm:text-xs font-bold text-[#f5d27a] whitespace-nowrap shrink-0">
+            {scoreLabel}
           </span>
-          <button
-            type="button"
-            onClick={onToggleMute}
-            className="p-1.5 rounded-lg bg-[#1a202d] hover:bg-[#252e42] text-[#d7d1c5] cursor-pointer"
-            title={muted ? 'เปิดเสียง' : 'ปิดเสียง'}
-          >
-            {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-          </button>
-          <button
-            type="button"
-            onClick={triggerRestart}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#232b3b] hover:bg-[#2e394e] border border-[#d4af53]/40 text-[#f5d27a] font-semibold cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>เริ่มใหม่</span>
-          </button>
+          {bestScore !== undefined && (
+            <span className="hidden sm:inline font-mono-num text-[11px] text-[#34d399] whitespace-nowrap shrink-0">
+              · สถิติ {bestScore}
+            </span>
+          )}
+          <span className="font-mono-num text-[11px] text-[#cfc8ba] whitespace-nowrap shrink-0">
+            · {mins}:{secs}
+          </span>
         </div>
+      </div>
+
+      {/* Slim Right-Edge Quick Rail & Expandable Utility Strip */}
+      <div
+        className="fixed top-1/2 -translate-y-1/2 z-20 flex flex-col items-end gap-1.5 pointer-events-auto"
+        style={{ right: 'max(0.3rem, env(safe-area-inset-right))' }}
+      >
+        {!sideOpen ? (
+          <>
+            <button
+              type="button"
+              onClick={() => setSideOpen(true)}
+              title="เปิดเมนูเกม"
+              className="flex flex-col items-center justify-center gap-0.5 w-10 py-2.5 rounded-xl bg-[#0e1116]/88 border border-[#d4af53]/40 text-[#f3efe6] hover:border-[#d4af53] shadow-xl cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5 text-[#d4af53]" />
+              <SlidersHorizontal className="w-4 h-4 text-[#f5d27a]" />
+              <span className="text-[9px] font-semibold">เมนู</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setBoardLocked((prev) => !prev)}
+              aria-pressed={boardLocked}
+              title={boardLocked ? 'ปลดล็อคกระดาน' : 'ล็อคกระดานไม่ให้ขยับ'}
+              className={`flex flex-col items-center justify-center gap-0.5 w-10 py-2 rounded-xl border shadow-lg cursor-pointer ${
+                boardLocked
+                  ? 'bg-[#3b2714]/95 border-[#f59e0b]/80 text-[#fcd34d]'
+                  : 'bg-[#0e1116]/86 border-white/15 text-[#d7d1c5]'
+              }`}
+            >
+              {boardLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+              <span className="text-[9px] font-bold">{boardLocked ? 'ล็อคอยู่' : 'ล็อค'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onToggleMute}
+              title={muted ? 'เปิดเสียง' : 'ปิดเสียง'}
+              className="flex items-center justify-center w-10 h-9 rounded-xl bg-[#0e1116]/86 border border-white/15 text-[#d7d1c5] shadow-lg cursor-pointer"
+            >
+              {muted ? <VolumeX className="w-4 h-4 text-[#f87171]" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+          </>
+        ) : (
+          <div className="flex flex-col gap-1.5 p-2 rounded-2xl bg-[#0e1116]/95 border border-[#d4af53]/35 shadow-2xl w-36">
+            <button
+              type="button"
+              onClick={() => setSideOpen(false)}
+              className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#161b24] text-[11px] font-semibold text-[#d7d1c5] cursor-pointer"
+            >
+              <span>ซ่อนเมนู</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setBoardLocked((prev) => !prev)}
+              aria-pressed={boardLocked}
+              className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${
+                boardLocked
+                  ? 'bg-[#3b2714] border-[#f59e0b]/70 text-[#fcd34d]'
+                  : 'bg-[#1a202d] border-white/10 text-[#e6dfd3]'
+              }`}
+            >
+              {boardLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+              <span>{boardLocked ? 'ล็อคอยู่' : 'ล็อคกระดาน'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onToggleMute}
+              className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-[#1a202d] border border-white/10 text-xs font-medium text-[#e6dfd3] cursor-pointer"
+            >
+              {muted ? <VolumeX className="w-3.5 h-3.5 text-[#f87171]" /> : <Volume2 className="w-3.5 h-3.5" />}
+              <span>{muted ? 'เปิดเสียง' : 'ปิดเสียง'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={triggerRestart}
+              className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-[#232b3b] border border-[#d4af53]/40 text-xs font-semibold text-[#f5d27a] cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>เริ่มใหม่</span>
+            </button>
+            <button
+              type="button"
+              onClick={onBackToMenu}
+              className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-[#161b24] border border-white/10 text-xs font-medium text-[#e6dfd3] cursor-pointer"
+            >
+              <Home className="w-3.5 h-3.5 text-[#d4af53]" />
+              <span>หน้าหลัก</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Perfect Flash Banner */}
       {perfectFlash && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-4 py-1.5 rounded-xl bg-[#d4af53] text-[#111318] font-display font-bold text-sm shadow-lg">
+        <div
+          className="fixed left-1/2 -translate-x-1/2 z-20 pointer-events-none px-4 py-1.5 rounded-xl bg-[#d4af53] text-[#111318] font-display font-bold text-sm shadow-lg"
+          style={{ top: 'calc(max(0.45rem, env(safe-area-inset-top)) + 3.4rem)' }}
+        >
           {perfectFlash}
         </div>
       )}
 
-      {/* Bottom Controls / Game-Specific Quick Actions */}
-      <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex flex-col items-center gap-2">
-        {gameId === 'minesweeper' && (
-          <button
-            type="button"
-            onClick={() => setFlagMode((f) => !f)}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl border text-xs font-bold shadow-lg cursor-pointer transition-colors ${
-              flagMode
-                ? 'bg-[#ef4444] border-[#fca5a5] text-white'
-                : 'bg-[#131823]/95 border-[#d4af53]/35 text-[#f6f1e6] hover:bg-[#1e2536]'
-            }`}
-          >
-            <Flag className="w-4 h-4" />
-            <span>{flagMode ? 'โหมดปักธง (กำลังเปิด)' : 'สลับเป็นโหมดปักธง (มือถือ)'}</span>
-          </button>
-        )}
+      {/* Compact Game-Specific Action Controls (only shown when needed) */}
+      {(gameId === 'minesweeper' || gameId === 'game2048' || gameId === 'towerstack') && (
+        <div
+          className="fixed left-1/2 -translate-x-1/2 z-20 pointer-events-auto flex flex-col items-center gap-1.5"
+          style={{ bottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+        >
+          {gameId === 'minesweeper' && (
+            <button
+              type="button"
+              onClick={() => setFlagMode((f) => !f)}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl border text-xs font-bold shadow-lg cursor-pointer transition-colors ${
+                flagMode
+                  ? 'bg-[#ef4444] border-[#fca5a5] text-white'
+                  : 'bg-[#131823]/92 border-[#d4af53]/35 text-[#f6f1e6] hover:bg-[#1e2536]'
+              }`}
+            >
+              <Flag className="w-4 h-4" />
+              <span>{flagMode ? 'โหมดปักธง (เปิดอยู่)' : 'สลับเป็นโหมดปักธง'}</span>
+            </button>
+          )}
 
-        {gameId === 'game2048' && (
-          <div className="flex items-center gap-1.5 p-2 rounded-xl bg-[#0e1116]/92 border border-[#d4af53]/30 shadow-xl">
-            <button
-              type="button"
-              onClick={() => slide2048Ref.current('left')}
-              className="p-2.5 rounded-lg bg-[#1a202d] hover:bg-[#283247] text-[#f6f1e6] cursor-pointer"
-              aria-label="เลื่อนซ้าย"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => slide2048Ref.current('up')}
-              className="p-2.5 rounded-lg bg-[#1a202d] hover:bg-[#283247] text-[#f6f1e6] cursor-pointer"
-              aria-label="เลื่อนขึ้น"
-            >
-              <ArrowUp className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => slide2048Ref.current('down')}
-              className="p-2.5 rounded-lg bg-[#1a202d] hover:bg-[#283247] text-[#f6f1e6] cursor-pointer"
-              aria-label="เลื่อนลง"
-            >
-              <ArrowDown className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => slide2048Ref.current('right')}
-              className="p-2.5 rounded-lg bg-[#1a202d] hover:bg-[#283247] text-[#f6f1e6] cursor-pointer"
-              aria-label="เลื่อนขวา"
-            >
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-        )}
+          {gameId === 'game2048' && (
+            <div className="flex items-center gap-1.5 p-1.5 rounded-xl bg-[#0e1116]/90 border border-[#d4af53]/30 shadow-xl">
+              <button
+                type="button"
+                onClick={() => slide2048Ref.current('left')}
+                className="p-2.5 rounded-lg bg-[#1a202d] hover:bg-[#283247] text-[#f6f1e6] cursor-pointer"
+                aria-label="เลื่อนซ้าย"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => slide2048Ref.current('up')}
+                className="p-2.5 rounded-lg bg-[#1a202d] hover:bg-[#283247] text-[#f6f1e6] cursor-pointer"
+                aria-label="เลื่อนขึ้น"
+              >
+                <ArrowUp className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => slide2048Ref.current('down')}
+                className="p-2.5 rounded-lg bg-[#1a202d] hover:bg-[#283247] text-[#f6f1e6] cursor-pointer"
+                aria-label="เลื่อนลง"
+              >
+                <ArrowDown className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => slide2048Ref.current('right')}
+                className="p-2.5 rounded-lg bg-[#1a202d] hover:bg-[#283247] text-[#f6f1e6] cursor-pointer"
+                aria-label="เลื่อนขวา"
+              >
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
-        {gameId === 'towerstack' && (
-          <button
-            type="button"
-            onClick={() => dropTowerRef.current()}
-            className="flex items-center gap-2 px-6 py-3 rounded-xl bg-[#d4af53] hover:bg-[#e1be64] active:scale-[0.98] text-[#111318] font-bold text-sm shadow-xl cursor-pointer"
-          >
-            <Layers className="w-4 h-4" />
-            <span>วางแท่นหิน (Space)</span>
-          </button>
-        )}
+          {gameId === 'towerstack' && (
+            <button
+              type="button"
+              onClick={() => dropTowerRef.current()}
+              className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#d4af53] hover:bg-[#e1be64] active:scale-[0.98] text-[#111318] font-bold text-sm shadow-xl cursor-pointer"
+            >
+              <Layers className="w-4 h-4" />
+              <span>วางแท่นหิน (Space)</span>
+            </button>
+          )}
+        </div>
+      )}
 
-        {subHint && (
-          <div className="px-3.5 py-1.5 rounded-lg bg-[#0e1116]/85 border border-white/10 text-[11px] text-[#b8b0a0] text-center max-w-md">
-            {subHint}
-          </div>
-        )}
-      </div>
+      {subHint && (
+        <div
+          className="fixed left-3 z-10 pointer-events-none hidden sm:block px-2.5 py-1 rounded-lg bg-[#0e1116]/78 border border-white/8 text-[10px] text-[#a69f92] max-w-xs"
+          style={{ bottom: 'max(0.6rem, env(safe-area-inset-bottom))' }}
+        >
+          {subHint}
+        </div>
+      )}
     </div>
   );
 }

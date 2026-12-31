@@ -486,6 +486,7 @@ export function createPieceGeometryCache(): PieceGeometryCache {
       addMesh(feltPawn, feltMat, 0, 0.012, 0, 0, 0, 0, false);
       addMesh(pawnLathe, bodyMat);
       addMesh(pawnHead, bodyMat, 0, 0.58, 0);
+      addMesh(biaRidge, accentMat, 0, 0.45, 0, Math.PI / 2, 0, 0);
     } else if (type === 'r') {
       addMesh(feltMed, feltMat, 0, 0.012, 0, 0, 0, 0, false);
       addMesh(rookLathe, bodyMat);
@@ -548,6 +549,8 @@ export function createPieceGeometryCache(): PieceGeometryCache {
       addMesh(ringKing, accentMat, 0, 1.27, 0, Math.PI / 2, 0, 0);
       addMesh(kingDomeCap, bodyMat, 0, 1.29, 0);
       addMesh(kingCross, accentMat, 0, 1.54, 0);
+      // Crossed top bar so the cross reads from straight overhead too
+      addMesh(kingCross, accentMat, 0, 1.54, 0, 0, Math.PI / 2, 0);
     } else if (type === 'mp') {
       // Makruk Bia (เบี้ยคว่ำ)
       addMesh(feltPawn, feltMat, 0, 0.012, 0, 0, 0, 0, false);

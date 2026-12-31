@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { Color } from 'chess.js';
+import type { UnifiedPieceCode } from '../types/boardGame';
 
 function createWoodCanvas(
   baseHex: string,
@@ -226,5 +228,88 @@ export function createGlowParticleTexture(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const PIECE_BADGE_META: Record<
+  UnifiedPieceCode,
+  { glyph: string; label: string; skip?: boolean }
+> = {
+  k: { glyph: '♔', label: 'คิง K' },
+  q: { glyph: '♕', label: 'ควีน Q' },
+  r: { glyph: '♖', label: 'เรือ R' },
+  b: { glyph: '♗', label: 'บิชอป B' },
+  n: { glyph: '♘', label: 'ม้า N' },
+  p: { glyph: '♙', label: 'เบี้ย P' },
+  mk: { glyph: '♔', label: 'ขุน' },
+  mm: { glyph: '◆', label: 'เม็ด' },
+  mc: { glyph: '▲', label: 'โคน' },
+  mr: { glyph: '♖', label: 'เรือ' },
+  mn: { glyph: '♘', label: 'ม้า' },
+  mp: { glyph: '●', label: 'เบี้ย' },
+  mP: { glyph: '✦', label: 'หงาย' },
+  cp: { glyph: '◎', label: 'หมาก' },
+  ck: { glyph: '♛', label: 'ฮอส' },
+  od: { glyph: '', label: '', skip: true },
+  st: { glyph: '', label: '', skip: true },
+};
+
+export function shouldShowTopBadge(type: UnifiedPieceCode): boolean {
+  return !PIECE_BADGE_META[type]?.skip;
+}
+
+export function createTopPieceBadgeTexture(
+  type: UnifiedPieceCode,
+  color: Color,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const meta = PIECE_BADGE_META[type] ?? { glyph: '●', label: '' };
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.clearRect(0, 0, 256, 256);
+
+  const cx = 128;
+  const cy = 128;
+  const radius = 114;
+
+  // Disc background: high-contrast Cream Ivory (white) vs Deep Obsidian (black)
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fillStyle = color === 'w' ? '#fbf5e6' : '#181c24';
+  ctx.fill();
+
+  // Outer brass ring
+  ctx.lineWidth = 14;
+  ctx.strokeStyle = color === 'w' ? '#b88e2e' : '#e0b857';
+  ctx.stroke();
+
+  // Inner subtle contrast ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius - 14, 0, Math.PI * 2);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = color === 'w' ? 'rgba(40,28,12,0.28)' : 'rgba(245,210,122,0.38)';
+  ctx.stroke();
+
+  // Piece Glyph
+  const fg = color === 'w' ? '#1c1813' : '#f8da84';
+  ctx.fillStyle = fg;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold 98px system-ui, "Segoe UI Symbol", "Apple Symbols", sans-serif';
+  ctx.fillText(meta.glyph, cx, cy - 18);
+
+  // Thai / Short Label underneath
+  if (meta.label) {
+    ctx.font = 'bold 42px system-ui, "Noto Sans Thai", sans-serif';
+    ctx.fillStyle = color === 'w' ? '#3d2a0d' : '#f3efe6';
+    ctx.fillText(meta.label, cx, cy + 58);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
   return tex;
 }

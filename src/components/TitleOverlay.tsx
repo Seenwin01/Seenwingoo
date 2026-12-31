@@ -17,6 +17,7 @@ import {
   Lock,
   LogOut,
   Gamepad2,
+  MapPin,
 } from 'lucide-react';
 import {
   computeLevelProgress,
@@ -71,6 +72,7 @@ interface TitleOverlayProps {
   onSignOut: () => void;
   miniBestScores: MiniBestScores;
   onStartMiniGame: (miniId: MiniGameId, vsAI: boolean) => void;
+  onOpenSongWat: () => void;
 }
 
 export function GameCardIcon({ gameId, size = 'w-6 h-6' }: { gameId: GameId; size?: string }) {
@@ -122,6 +124,7 @@ export function TitleOverlay({
   onSignOut,
   miniBestScores,
   onStartMiniGame,
+  onOpenSongWat,
 }: TitleOverlayProps) {
   const [copied, setCopied] = useState(false);
   const [roomCodeInput, setRoomCodeInput] = useState('');
@@ -291,6 +294,15 @@ export function TitleOverlay({
               <span className="truncate">อันดับโลก</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={onOpenSongWat}
+            className="mt-2 w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg bg-[#24302d] hover:bg-[#2d3e3a] border border-[#56a88a]/45 text-xs font-semibold text-[#c9f0df] transition-colors cursor-pointer"
+          >
+            <MapPin className="w-3.5 h-3.5 text-[#5eead4] shrink-0" />
+            <span>เดินเล่นถนนทรงวาด 3D · ลานเกมเมืองจริง</span>
+          </button>
         </div>
 
         {/* Category Switcher: 10 Board Games vs 7 3D Mini-Games */}
