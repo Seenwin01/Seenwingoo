@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { Cat } from './cat';
 import { buildCity, CollisionGrid, type BuiltCity, type CityData } from './cityGeometry';
+import { DustParticles, makeColorGradePass, setupSky } from './realism';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 const AREA = new URLSearchParams(location.search).get('area') || 'thaphae';
 const DEBUG = new URLSearchParams(location.search).has('debug');
@@ -26,31 +31,56 @@ let quality: 'high' | 'low' = (() => {
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isTouch, powerPreference: 'high-performance' });
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 0.74;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 
 const scene = new THREE.Scene();
-const skyColor = new THREE.Color('#bcd4e6');
-scene.background = skyColor;
-scene.fog = new THREE.Fog(skyColor, 120, 520);
+// late-afternoon haze: fog matches the sky near the horizon
+scene.fog = new THREE.Fog('#d9d3c3', 140, 560);
 
 const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 1500);
-const hemi = new THREE.HemisphereLight('#e8f1ff', '#7a6a4f', 1.1);
+/** signs & table rings: drawn after ambient occlusion / grading so they stay crisp and true-colour */
+const uiScene = new THREE.Scene();
+// Physical sky, also baked into an environment map → image-based lighting & reflections ("HDRI sky")
+const { sunDir } = setupSky(renderer, scene, 26, -62);
+const hemi = new THREE.HemisphereLight('#e8f1ff', '#7a6a4f', 0.35);
 scene.add(hemi);
-const sun = new THREE.DirectionalLight('#fff1d6', 2.2);
-sun.position.set(-60, 110, 40);
+const sun = new THREE.DirectionalLight('#ffe2b8', 2.3);
 sun.shadow.mapSize.set(2048, 2048);
 const sc = sun.shadow.camera;
-sc.left = -70; sc.right = 70; sc.top = 70; sc.bottom = -70; sc.near = 10; sc.far = 300;
-sun.shadow.bias = -0.0006;
-sun.shadow.normalBias = 0.4;
+sc.left = -70; sc.right = 70; sc.top = 70; sc.bottom = -70; sc.near = 10; sc.far = 400;
+sun.shadow.bias = -0.0005;
+sun.shadow.normalBias = 0.35;
+sun.shadow.radius = 5; // soft shadow edges (PCF filtering)
 scene.add(sun, sun.target);
+
+// Post-processing (high detail only): ambient occlusion → tone mapping → film colour grade
+let composer: EffectComposer | null = null;
+function setupComposer() {
+  if (quality !== 'high') return;
+  composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  const ao = new GTAOPass(scene, camera, window.innerWidth, window.innerHeight);
+  ao.updateGtaoMaterial({ radius: 0.9, distanceExponent: 1.4, thickness: 1.5, scale: 1.1 });
+  ao.blendIntensity = 0.85;
+  composer.addPass(ao);
+  // signs after AO (so they aren't darkened), drawn on top like game markers
+  const ui = new RenderPass(uiScene, camera);
+  ui.clear = false;
+  ui.clearDepth = true;
+  composer.addPass(ui);
+  composer.addPass(new OutputPass());
+  composer.addPass(makeColorGradePass());
+}
+
+const dust = new DustParticles();
+scene.add(dust.points);
 
 function applyQuality() {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality === 'high' ? 1.75 : 1));
   renderer.shadowMap.enabled = quality === 'high';
   sun.castShadow = quality === 'high';
-  (scene.fog as THREE.Fog).far = quality === 'high' ? 520 : 300;
+  (scene.fog as THREE.Fog).far = quality === 'high' ? 560 : 320;
   camera.far = quality === 'high' ? 1500 : 700;
   camera.updateProjectionMatrix();
   $('qualityBtn').textContent = 'รายละเอียด: ' + (quality === 'high' ? 'สูง' : 'ประหยัด');
@@ -64,6 +94,8 @@ function applyQuality() {
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
+  composer?.setPixelRatio(renderer.getPixelRatio());
+  composer?.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
@@ -114,7 +146,8 @@ function textSprite(text: string, opts: { size?: number; bg?: string; fg?: strin
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
-  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthWrite: false, fog: false }));
+  // UI-like labels keep their exact colours: no tone mapping, no fog
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthWrite: false, fog: false, toneMapped: false }));
   sp.scale.set((c.width / c.height) * 0.9, 0.9, 1);
   sp.renderOrder = 10;
   return sp;
@@ -147,15 +180,15 @@ function addKiosk(x: number, z: number, label: string, color: string) {
   g.add(board);
   const ring = new THREE.Mesh(
     new THREE.RingGeometry(1.5, 1.75, 40),
-    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false })
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false, toneMapped: false })
   );
   ring.rotation.x = -Math.PI / 2;
-  ring.position.y = 0.09;
-  g.add(ring);
+  ring.position.set(x, 0.09, z);
+  uiScene.add(ring);
   const sp = textSprite(label, { fg: '#ffffff', bg: color });
-  sp.position.y = 1.75;
+  sp.position.set(x, 1.75, z);
   sp.scale.multiplyScalar(0.55);
-  g.add(sp);
+  uiScene.add(sp);
   scene.add(g);
   kiosks.push({ pos: g.position, label, ring });
 }
@@ -233,7 +266,8 @@ $('backBtn').addEventListener('click', () => (location.href = '/'));
 $('qualityBtn').addEventListener('click', () => {
   quality = quality === 'high' ? 'low' : 'high';
   try { localStorage.setItem('city_quality', quality); } catch { /* ignore */ }
-  applyQuality();
+  // reflections, ambient occlusion and shadows are set up at load time, so rebuild cleanly
+  location.reload();
 });
 
 // ---------------------------------------------------------------------------
@@ -410,8 +444,9 @@ function tick() {
   camera.lookAt(camTarget.x, camTarget.y + 0.3, camTarget.z);
 
   // sun & shadow box follow the player
-  sun.position.set(p.x - 60, 110, p.z + 40);
+  sun.position.set(p.x + sunDir.x * 200, sunDir.y * 200, p.z + sunDir.z * 200);
   sun.target.position.set(p.x, 0, p.z);
+  dust.update(dt, p, heading, moved);
 
   // kiosks
   nearKiosk = null;
@@ -437,7 +472,13 @@ function tick() {
   }
 
   drawMini(p.x, p.z, heading);
-  renderer.render(scene, camera);
+  if (composer) composer.render(dt);
+  else {
+    renderer.render(scene, camera);
+    renderer.autoClear = false;
+    renderer.render(uiScene, camera);
+    renderer.autoClear = true;
+  }
 
   frames++;
   fpsT += realDt;
@@ -500,11 +541,12 @@ async function start() {
     const sp = textSprite(n, { size: 36, fg: '#ffffff' });
     sp.userData.ratio = sp.scale.x / sp.scale.y;
     sp.position.set(x, 9, z);
-    scene.add(sp);
+    uiScene.add(sp);
     labels.push({ sprite: sp, pos: sp.position });
   }
 
   drawMiniBase(data, city);
+  setupComposer();
   applyQuality();
   loading.style.display = 'none';
   if (DEBUG) console.log('city ready', city.counts, Math.round(performance.now() - t0) + 'ms');

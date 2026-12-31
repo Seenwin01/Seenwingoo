@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
+import { makeSurface } from './realism';
 
 /** Matches the compact format produced by worker/city.ts */
 export interface CityData {
@@ -45,31 +47,46 @@ function hash01(n: number): number {
   return s - Math.floor(s);
 }
 
+type UV = [number, number];
+
 class MeshBuilder {
   pos: number[] = [];
   nor: number[] = [];
   col: number[] = [];
+  uv: number[] = [];
+  /** metres per texture tile for automatic (top-down) UVs */
+  constructor(private uvScale = 4) {}
+
+  private auto(v: THREE.Vector3): UV {
+    return [v.x / this.uvScale, v.z / this.uvScale];
+  }
 
   /** Adds a triangle, flipping winding if needed so its face normal agrees with `want`. */
-  tri(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, want: THREE.Vector3, color: THREE.Color) {
+  tri(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, want: THREE.Vector3, color: THREE.Color, ua?: UV, ub?: UV, uc?: UV) {
+    ua = ua ?? this.auto(a); ub = ub ?? this.auto(b); uc = uc ?? this.auto(c);
     const ab = new THREE.Vector3().subVectors(b, a);
     const ac = new THREE.Vector3().subVectors(c, a);
     const n = new THREE.Vector3().crossVectors(ab, ac);
     if (n.dot(want) < 0) {
-      const t = b;
-      b = c;
-      c = t;
+      [b, c] = [c, b];
+      [ub, uc] = [uc, ub];
     }
-    for (const v of [a, b, c]) {
+    const verts: Array<[THREE.Vector3, UV]> = [[a, ua], [b, ub], [c, uc]];
+    for (const [v, t] of verts) {
       this.pos.push(v.x, v.y, v.z);
       this.nor.push(want.x, want.y, want.z);
       this.col.push(color.r, color.g, color.b);
+      this.uv.push(t[0], t[1]);
     }
   }
 
-  quad(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, want: THREE.Vector3, color: THREE.Color) {
-    this.tri(a, b, c, want, color);
-    this.tri(a, c, d, want, color);
+  quad(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, want: THREE.Vector3, color: THREE.Color, uvs?: [UV, UV, UV, UV]) {
+    this.tri(a, b, c, want, color, uvs?.[0], uvs?.[1], uvs?.[2]);
+    this.tri(a, c, d, want, color, uvs?.[0], uvs?.[2], uvs?.[3]);
+  }
+
+  get empty() {
+    return this.pos.length === 0;
   }
 
   build(): THREE.BufferGeometry {
@@ -77,6 +94,7 @@ class MeshBuilder {
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
     g.computeBoundingSphere();
     return g;
   }
@@ -148,6 +166,7 @@ function addRibbon(mb: MeshBuilder, line: number[], width: number, y: number, co
 function addWall(mb: MeshBuilder, line: number[], width: number, height: number, color: THREE.Color, top: THREE.Color) {
   const hw = width / 2;
   const n = line.length / 2;
+  let run = 0;
   for (let i = 0; i < n - 1; i++) {
     const x0 = line[i * 2], z0 = line[i * 2 + 1];
     const x1 = line[i * 2 + 2], z1 = line[i * 2 + 3];
@@ -160,9 +179,12 @@ function addWall(mb: MeshBuilder, line: number[], width: number, height: number,
     const v = (p: number[], y: number) => new THREE.Vector3(p[0], y, p[1]);
     const sideA = new THREE.Vector3(nx, 0, nz);
     const sideB = new THREE.Vector3(-nx, 0, -nz);
-    mb.quad(v(a, 0), v(b, 0), v(b, height), v(a, height), sideA, color);
-    mb.quad(v(d, 0), v(c, 0), v(c, height), v(d, height), sideB, color);
+    const u0 = run / 2.4, u1 = (run + len) / 2.4, vh = height / 2.4;
+    const side: [UV, UV, UV, UV] = [[u0, 0], [u1, 0], [u1, vh], [u0, vh]];
+    mb.quad(v(a, 0), v(b, 0), v(b, height), v(a, height), sideA, color, side);
+    mb.quad(v(d, 0), v(c, 0), v(c, height), v(d, height), sideB, color, side);
     mb.quad(v(a, height), v(b, height), v(c, height), v(d, height), UP, top);
+    run += len;
     const endA = new THREE.Vector3(-dx / len, 0, -dz / len);
     const endB = new THREE.Vector3(dx / len, 0, dz / len);
     mb.quad(v(a, 0), v(d, 0), v(d, height), v(a, height), endA, color);
@@ -201,46 +223,100 @@ export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
   const group = new THREE.Group();
   const footprints: BuiltCity['footprints'] = [];
 
-  // Ground
+  const high = quality === 'high';
+  const grassS = makeSurface('grass');
+  const asphaltS = makeSurface('asphalt');
+  const brickS = makeSurface('brick');
+
+  // Ground (grass)
   const groundSize = data.half * 2 + 600;
+  const groundGeo = new THREE.PlaneGeometry(groundSize, groundSize);
+  const uvAttr = groundGeo.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < uvAttr.count; i++) uvAttr.setXY(i, uvAttr.getX(i) * (groundSize / 6), uvAttr.getY(i) * (groundSize / 6));
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(groundSize, groundSize),
-    new THREE.MeshStandardMaterial({ color: '#8d9a72', roughness: 1 })
+    groundGeo,
+    new THREE.MeshStandardMaterial({ color: '#8c9c6c', map: grassS.map, normalMap: grassS.normalMap, roughnessMap: grassS.roughnessMap, normalScale: new THREE.Vector2(0.8, 0.8) })
   );
   ground.rotation.x = -Math.PI / 2;
-  ground.receiveShadow = quality === 'high';
+  ground.receiveShadow = high;
   group.add(ground);
 
-  // Flat layers: green, water, roads (slightly stacked to avoid z-fighting)
-  const flat = new MeshBuilder();
-  const green = new THREE.Color('#6f8f55');
-  for (const ring of data.g) addFlatPolygon(flat, ring, 0.02, green);
-  const water = new THREE.Color('#3f7fa6');
-  for (const ring of data.w) addFlatPolygon(flat, ring, 0.04, water);
-  for (const [line, width] of data.ww) addRibbon(flat, line, width, 0.04, water, true);
-  const roadColors = [new THREE.Color('#4a4d52'), new THREE.Color('#5b5e63'), new THREE.Color('#b9a98c'), new THREE.Color('#696b6e')];
-  // footways first, then service, minor, major on top
+  // Parks (greener grass on top of the ground)
+  const greenMb = new MeshBuilder(6);
+  const green = new THREE.Color('#7f9a5c');
+  for (const ring of data.g) addFlatPolygon(greenMb, ring, 0.02, green);
+  if (!greenMb.empty) {
+    const gm = new THREE.Mesh(greenMb.build(), new THREE.MeshStandardMaterial({ vertexColors: true, map: grassS.map, normalMap: grassS.normalMap, roughnessMap: grassS.roughnessMap }));
+    gm.receiveShadow = high;
+    group.add(gm);
+  }
+
+  // Roads (asphalt grain, matte; footways lighter) — vertex colour tints the shared asphalt texture
+  const roadMb = new MeshBuilder(9);
+  const roadColors = [new THREE.Color('#5d5e60'), new THREE.Color('#6e6f71'), new THREE.Color('#d8c7a6'), new THREE.Color('#77787a')];
   const order = [2, 3, 1, 0];
   for (const kind of order) {
     const y = 0.06 + order.indexOf(kind) * 0.012;
-    for (const [line, width, k] of data.r) if (k === kind) addRibbon(flat, line, width, y, roadColors[k], true);
+    for (const [line, width, k] of data.r) if (k === kind) addRibbon(roadMb, line, width, y, roadColors[k], true);
   }
-  const flatMesh = new THREE.Mesh(flat.build(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }));
-  flatMesh.receiveShadow = quality === 'high';
-  group.add(flatMesh);
+  if (!roadMb.empty) {
+    const rm = new THREE.Mesh(
+      roadMb.build(),
+      new THREE.MeshStandardMaterial({ vertexColors: true, map: asphaltS.map, normalMap: asphaltS.normalMap, roughnessMap: asphaltS.roughnessMap, normalScale: new THREE.Vector2(0.25, 0.25) })
+    );
+    rm.receiveShadow = high;
+    group.add(rm);
+  }
 
-  // Old city wall (brick)
-  const wallMb = new MeshBuilder();
-  for (const line of data.cw) addWall(wallMb, line, 3.6, 5.2, new THREE.Color('#a4573f'), new THREE.Color('#8e4a35'));
-  if (data.cw.length) {
-    const wallMesh = new THREE.Mesh(wallMb.build(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }));
-    wallMesh.castShadow = quality === 'high';
-    wallMesh.receiveShadow = quality === 'high';
+  // Water (moat, ponds, canals): a true planar mirror on high detail, glossy env-mapped surface on low.
+  // Geometry is built in the XY plane (y = -z) and rotated flat, as Reflector expects.
+  const waterMb = new MeshBuilder(8);
+  const blue = new THREE.Color('#ffffff');
+  const flip = (ring: number[]) => ring;
+  for (const ring of data.w) addFlatPolygon(waterMb, flip(ring), 0, blue);
+  for (const [line, width] of data.ww) addRibbon(waterMb, line, width, 0, blue, true);
+  if (!waterMb.empty) {
+    const wgeo = waterMb.build();
+    // convert x,0,z → x,-z,0 so the plane faces +Z before rotation
+    const pa = wgeo.attributes.position as THREE.BufferAttribute;
+    const na = wgeo.attributes.normal as THREE.BufferAttribute;
+    for (let i = 0; i < pa.count; i++) {
+      pa.setXYZ(i, pa.getX(i), -pa.getZ(i), 0);
+      na.setXYZ(i, 0, 0, 1);
+    }
+    wgeo.computeBoundingSphere();
+    let water: THREE.Mesh;
+    if (high) {
+      water = new Reflector(wgeo, {
+        clipBias: 0.003,
+        textureWidth: 1024,
+        textureHeight: 1024,
+        color: new THREE.Color('#6f8f9e'),
+      });
+    } else {
+      water = new THREE.Mesh(wgeo, new THREE.MeshStandardMaterial({ color: '#3d7593', roughness: 0.06, metalness: 0.35 }));
+    }
+    water.rotation.x = -Math.PI / 2;
+    water.position.y = 0.04;
+    group.add(water);
+  }
+
+  // Old city wall (brick with mortar bumps)
+  const wallMb = new MeshBuilder(2.4);
+  for (const line of data.cw) addWall(wallMb, line, 3.6, 5.2, new THREE.Color('#ffffff'), new THREE.Color('#c9b9a8'));
+  if (!wallMb.empty) {
+    const wallMesh = new THREE.Mesh(
+      wallMb.build(),
+      new THREE.MeshStandardMaterial({ vertexColors: true, map: brickS.map, normalMap: brickS.normalMap, roughnessMap: brickS.roughnessMap, normalScale: new THREE.Vector2(1.3, 1.3) })
+    );
+    wallMesh.castShadow = high;
+    wallMesh.receiveShadow = high;
     group.add(wallMesh);
   }
 
   // Buildings — one merged mesh with vertex colours
-  const bmb = new MeshBuilder();
+  const bmb = new MeshBuilder(3);
+  const plasterS = makeSurface('plaster');
   const tmp = new THREE.Color();
   data.b.forEach(([ringIn, h, kind], idx) => {
     const ring = ringIn.slice();
@@ -262,6 +338,7 @@ export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
     const height = Math.max(3, h);
     const n = ring.length / 2;
     let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+    let edgeRun = 0;
     for (let i = 0; i < n; i++) {
       const x0 = ring[i * 2], z0 = ring[i * 2 + 1];
       const j = (i + 1) % n;
@@ -274,16 +351,24 @@ export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
       // outward normal for a CCW ring (math orientation in x/z)
       const nrm = new THREE.Vector3(dz / len, 0, -dx / len);
       // slightly darker plinth line at the bottom for depth
-      mb4(bmb, x0, z0, x1, z1, 0, 0.6, nrm, wallColor.clone().multiplyScalar(0.78));
-      mb4(bmb, x0, z0, x1, z1, 0.6, height, nrm, wallColor);
+      mb4(bmb, x0, z0, x1, z1, 0, 0.6, nrm, wallColor.clone().multiplyScalar(0.78), edgeRun, len);
+      mb4(bmb, x0, z0, x1, z1, 0.6, height, nrm, wallColor, edgeRun, len);
+      edgeRun += len;
     }
     addFlatPolygon(bmb, ring, height, roofColor);
     footprints.push({ ring, minX, minZ, maxX, maxZ, h: height });
   });
-  const bMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0 });
+  const bMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: plasterS.map,
+    normalMap: plasterS.normalMap,
+    roughnessMap: plasterS.roughnessMap,
+    normalScale: new THREE.Vector2(0.6, 0.6),
+    metalness: 0,
+  });
   const bMesh = new THREE.Mesh(bmb.build(), bMat);
-  bMesh.castShadow = quality === 'high';
-  bMesh.receiveShadow = quality === 'high';
+  bMesh.castShadow = high;
+  bMesh.receiveShadow = high;
   group.add(bMesh);
 
   return {
@@ -304,14 +389,16 @@ export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
   };
 }
 
-function mb4(mb: MeshBuilder, x0: number, z0: number, x1: number, z1: number, y0: number, y1: number, n: THREE.Vector3, c: THREE.Color) {
+function mb4(mb: MeshBuilder, x0: number, z0: number, x1: number, z1: number, y0: number, y1: number, n: THREE.Vector3, c: THREE.Color, run: number, len: number) {
+  const s = 3; // metres per plaster tile
   mb.quad(
     new THREE.Vector3(x0, y0, z0),
     new THREE.Vector3(x1, y0, z1),
     new THREE.Vector3(x1, y1, z1),
     new THREE.Vector3(x0, y1, z0),
     n,
-    c
+    c,
+    [[run / s, y0 / s], [(run + len) / s, y0 / s], [(run + len) / s, y1 / s], [run / s, y1 / s]]
   );
 }
 

@@ -17,8 +17,8 @@ export class Cat {
   private speedSmoothed = 0;
 
   constructor() {
-    const fur = new THREE.MeshStandardMaterial({ color: '#c98b4a', roughness: 0.9 });
-    const furDark = new THREE.MeshStandardMaterial({ color: '#8a5528', roughness: 0.9 });
+    const fur = new THREE.MeshStandardMaterial({ color: '#b5651f', roughness: 0.9 });
+    const furDark = new THREE.MeshStandardMaterial({ color: '#7a3f14', roughness: 0.9 });
     const cream = new THREE.MeshStandardMaterial({ color: '#f3e3c8', roughness: 0.95 });
     const dark = new THREE.MeshStandardMaterial({ color: '#1d1a18', roughness: 0.4 });
     const pink = new THREE.MeshStandardMaterial({ color: '#e59a9a', roughness: 0.8 });
