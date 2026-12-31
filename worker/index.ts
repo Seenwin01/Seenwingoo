@@ -15,12 +15,15 @@ import {
   type UnifiedMoveRecord,
 } from '../src/types/boardGame';
 import { TIME_CONTROLS } from '../src/types/chess';
+import { handleCity } from './city';
 
 export interface Env {
   ASSETS: Fetcher;
   LOBBY: DurableObjectNamespace<Lobby>;
   /** Optional secret: set with `wrangler secret put GEMINI_API_KEY` or in the dashboard. */
   GEMINI_API_KEY?: string;
+  /** Local testing only: point /api/city at a mock Overpass server. */
+  OVERPASS_URL?: string;
 }
 
 const MAX_ROOMS = 500;
@@ -796,8 +799,12 @@ async function handleAiCoach(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
+    if (pathname === '/api/city') {
+      if (request.method !== 'GET') return Response.json({ error: 'method_not_allowed' }, { status: 405 });
+      return handleCity(request, ctx, env.OVERPASS_URL);
+    }
     if (pathname === '/api/ai-coach') {
       if (request.method !== 'POST') return Response.json({ error: 'method_not_allowed' }, { status: 405 });
       return handleAiCoach(request, env);
