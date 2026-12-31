@@ -4,7 +4,6 @@ import { buildCity, CollisionGrid, type BuiltCity, type CityData } from './cityG
 import { DustParticles, makeColorGradePass, setupSky } from './realism';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 const AREA = new URLSearchParams(location.search).get('area') || 'thaphae';
@@ -54,17 +53,15 @@ sun.shadow.normalBias = 0.35;
 sun.shadow.radius = 5; // soft shadow edges (PCF filtering)
 scene.add(sun, sun.target);
 
-// Post-processing (high detail only): ambient occlusion → tone mapping → film colour grade
+// Post-processing (high detail only): tone mapping → film colour grade.
+// Ambient occlusion is baked into the geometry instead (free at runtime; screen-space AO halved
+// the frame rate on integrated laptop GPUs).
 let composer: EffectComposer | null = null;
 function setupComposer() {
   if (quality !== 'high') return;
   composer = new EffectComposer(renderer);
   composer.addPass(new RenderPass(scene, camera));
-  const ao = new GTAOPass(scene, camera, window.innerWidth, window.innerHeight);
-  ao.updateGtaoMaterial({ radius: 0.9, distanceExponent: 1.4, thickness: 1.5, scale: 1.1 });
-  ao.blendIntensity = 0.85;
-  composer.addPass(ao);
-  // signs after AO (so they aren't darkened), drawn on top like game markers
+  // signs drawn on top like game markers
   const ui = new RenderPass(uiScene, camera);
   ui.clear = false;
   ui.clearDepth = true;
@@ -77,7 +74,7 @@ const dust = new DustParticles();
 scene.add(dust.points);
 
 function applyQuality() {
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality === 'high' ? 1.75 : 1));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality === 'high' ? 1.5 : 1));
   renderer.shadowMap.enabled = quality === 'high';
   sun.castShadow = quality === 'high';
   (scene.fog as THREE.Fog).far = quality === 'high' ? 560 : 320;
@@ -264,8 +261,11 @@ runBtn.addEventListener('pointercancel', () => (runHeld = false));
 
 $('backBtn').addEventListener('click', () => (location.href = '/'));
 $('qualityBtn').addEventListener('click', () => {
-  quality = quality === 'high' ? 'low' : 'high';
-  try { localStorage.setItem('city_quality', quality); } catch { /* ignore */ }
+  quality = autoLowered ? 'high' : quality === 'high' ? 'low' : 'high';
+  try {
+    localStorage.setItem('city_quality', quality);
+    localStorage.setItem('city_quality_user', '1'); // the player chose: never auto-lower again
+  } catch { /* ignore */ }
   // reflections, ambient occlusion and shadows are set up at load time, so rebuild cleanly
   location.reload();
 });
@@ -377,6 +377,44 @@ function drawMini(px: number, pz: number, heading: number) {
 // Main loop
 // ---------------------------------------------------------------------------
 const clock = new THREE.Clock();
+
+// Automatic fallback: if high detail runs below 30 fps for a few seconds, drop to the light mode
+// in place (no reload) — unless the player picked a mode themselves.
+let autoLowered = false;
+const userChoseQuality = (() => {
+  try { return localStorage.getItem('city_quality_user') === '1'; } catch { return false; }
+})();
+let perfWatchT = 0, perfFrames = 0, perfSlowWindows = 0, perfStarted = false;
+function watchPerformance(realDt: number) {
+  if (quality !== 'high' || autoLowered || userChoseQuality) return;
+  perfWatchT += realDt;
+  perfFrames++;
+  if (!perfStarted) {
+    if (perfWatchT > 3) { perfStarted = true; perfWatchT = 0; perfFrames = 0; } // skip shader warm-up
+    return;
+  }
+  if (perfWatchT < 2) return;
+  const f = perfFrames / perfWatchT;
+  perfWatchT = 0; perfFrames = 0;
+  perfSlowWindows = f < 30 ? perfSlowWindows + 1 : 0;
+  if (perfSlowWindows >= 2) lowerQualityInPlace();
+}
+function lowerQualityInPlace() {
+  autoLowered = true;
+  composer?.dispose();
+  composer = null;
+  renderer.shadowMap.enabled = false;
+  sun.castShadow = false;
+  renderer.setPixelRatio(1);
+  if (city?.waterHigh) city.waterHigh.visible = false;
+  if (city?.waterLow) city.waterLow.visible = true;
+  scene.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh && m.material) (m.material as THREE.Material).needsUpdate = true;
+  });
+  resize();
+  $('qualityBtn').textContent = 'รายละเอียด: ประหยัด (อัตโนมัติ)';
+}
 let heading = Math.PI; // cat faces -z (north) initially
 let frames = 0, fpsT = 0, fps = 0;
 let simTime = 0;
@@ -387,6 +425,7 @@ function tick() {
   // cap long stalls (tab switch) but keep slow devices walking at true speed
   const dt = Math.min(0.25, realDt);
   simTime += dt;
+  watchPerformance(realDt);
   // input → desired direction in camera space
   let ix = 0, iz = 0;
   if (keys.has('KeyW') || keys.has('ArrowUp')) iz -= 1;
@@ -485,7 +524,7 @@ function tick() {
   if (fpsT > 1) { fps = Math.round(frames / fpsT); frames = 0; fpsT = 0; }
   if (DEBUG) {
     const w = window as unknown as Record<string, unknown>;
-    w.__city = { fps, pos: [p.x, p.z], counts: city?.counts, near: nearKiosk?.label ?? null, heading, camYaw, dt, simTime, speed: moved };
+    w.__city = { fps, pos: [p.x, p.z], counts: city?.counts, near: nearKiosk?.label ?? null, heading, camYaw, dt, simTime, speed: moved, autoLowered };
     w.__cityBlocked = (x: number, z: number) => grid?.blocked(x, z, 0.45);
     w.__cityTeleport = (x: number, z: number) => { p.x = x; p.z = z; camTarget.set(x, 0.6, z); };
     w.__cityKiosks = kiosks.map((k) => [k.pos.x, k.pos.z, k.label]);

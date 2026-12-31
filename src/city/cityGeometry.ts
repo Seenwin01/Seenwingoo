@@ -62,20 +62,23 @@ class MeshBuilder {
   }
 
   /** Adds a triangle, flipping winding if needed so its face normal agrees with `want`. */
-  tri(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, want: THREE.Vector3, color: THREE.Color, ua?: UV, ub?: UV, uc?: UV) {
+  tri(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, want: THREE.Vector3, color: THREE.Color, ua?: UV, ub?: UV, uc?: UV, cb?: THREE.Color, cc?: THREE.Color) {
     ua = ua ?? this.auto(a); ub = ub ?? this.auto(b); uc = uc ?? this.auto(c);
+    const ca = color;
+    cb = cb ?? color; cc = cc ?? color;
     const ab = new THREE.Vector3().subVectors(b, a);
     const ac = new THREE.Vector3().subVectors(c, a);
     const n = new THREE.Vector3().crossVectors(ab, ac);
     if (n.dot(want) < 0) {
       [b, c] = [c, b];
       [ub, uc] = [uc, ub];
+      [cb, cc] = [cc, cb];
     }
-    const verts: Array<[THREE.Vector3, UV]> = [[a, ua], [b, ub], [c, uc]];
-    for (const [v, t] of verts) {
+    const verts: Array<[THREE.Vector3, UV, THREE.Color]> = [[a, ua, ca], [b, ub, cb], [c, uc, cc]];
+    for (const [v, t, k] of verts) {
       this.pos.push(v.x, v.y, v.z);
       this.nor.push(want.x, want.y, want.z);
-      this.col.push(color.r, color.g, color.b);
+      this.col.push(k.r, k.g, k.b);
       this.uv.push(t[0], t[1]);
     }
   }
@@ -83,6 +86,12 @@ class MeshBuilder {
   quad(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, want: THREE.Vector3, color: THREE.Color, uvs?: [UV, UV, UV, UV]) {
     this.tri(a, b, c, want, color, uvs?.[0], uvs?.[1], uvs?.[2]);
     this.tri(a, c, d, want, color, uvs?.[0], uvs?.[2], uvs?.[3]);
+  }
+
+  /** Vertical wall quad a,b (bottom) → c,d (top) with a colour gradient: baked ambient occlusion. */
+  quadGrad(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, want: THREE.Vector3, bottom: THREE.Color, top: THREE.Color, uvs: [UV, UV, UV, UV]) {
+    this.tri(a, b, c, want, bottom, uvs[0], uvs[1], uvs[2], bottom, top);
+    this.tri(a, c, d, want, bottom, uvs[0], uvs[2], uvs[3], top, top);
   }
 
   get empty() {
@@ -181,8 +190,9 @@ function addWall(mb: MeshBuilder, line: number[], width: number, height: number,
     const sideB = new THREE.Vector3(-nx, 0, -nz);
     const u0 = run / 2.4, u1 = (run + len) / 2.4, vh = height / 2.4;
     const side: [UV, UV, UV, UV] = [[u0, 0], [u1, 0], [u1, vh], [u0, vh]];
-    mb.quad(v(a, 0), v(b, 0), v(b, height), v(a, height), sideA, color, side);
-    mb.quad(v(d, 0), v(c, 0), v(c, height), v(d, height), sideB, color, side);
+    const dark = color.clone().multiplyScalar(0.62);
+    mb.quadGrad(v(a, 0), v(b, 0), v(b, height), v(a, height), sideA, dark, color, side);
+    mb.quadGrad(v(d, 0), v(c, 0), v(c, height), v(d, height), sideB, dark, color, side);
     mb.quad(v(a, height), v(b, height), v(c, height), v(d, height), UP, top);
     run += len;
     const endA = new THREE.Vector3(-dx / len, 0, -dz / len);
@@ -212,6 +222,9 @@ export interface BuiltCity {
   /** footprints for collision, grouped in a spatial hash */
   footprints: Array<{ ring: number[]; minX: number; minZ: number; maxX: number; maxZ: number; h: number }>;
   walls: number[][];
+  /** mirror (high detail) and glossy (fallback) water meshes, swapped at runtime */
+  waterHigh: THREE.Mesh | null;
+  waterLow: THREE.Mesh | null;
   /** water areas (moats, ponds) and waterway ribbons — not walkable except on a road (bridge) */
   water: Array<{ ring: number[]; minX: number; minZ: number; maxX: number; maxZ: number }>;
   waterways: Array<[number[], number]>;
@@ -270,6 +283,8 @@ export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
 
   // Water (moat, ponds, canals): a true planar mirror on high detail, glossy env-mapped surface on low.
   // Geometry is built in the XY plane (y = -z) and rotated flat, as Reflector expects.
+  let waterLow: THREE.Mesh | null = null;
+  let waterHigh: THREE.Mesh | null = null;
   const waterMb = new MeshBuilder(8);
   const blue = new THREE.Color('#ffffff');
   const flip = (ring: number[]) => ring;
@@ -285,20 +300,25 @@ export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
       na.setXYZ(i, 0, 0, 1);
     }
     wgeo.computeBoundingSphere();
-    let water: THREE.Mesh;
+    const glossy = new THREE.Mesh(wgeo, new THREE.MeshStandardMaterial({ color: '#3d7593', roughness: 0.06, metalness: 0.35 }));
+    glossy.rotation.x = -Math.PI / 2;
+    glossy.position.y = 0.04;
+    group.add(glossy);
+    waterLow = glossy;
     if (high) {
-      water = new Reflector(wgeo, {
+      // half-resolution mirror: plenty for rippled-free moat water, ~4× cheaper than full size
+      const mirror = new Reflector(wgeo, {
         clipBias: 0.003,
-        textureWidth: 1024,
-        textureHeight: 1024,
+        textureWidth: 512,
+        textureHeight: 512,
         color: new THREE.Color('#6f8f9e'),
       });
-    } else {
-      water = new THREE.Mesh(wgeo, new THREE.MeshStandardMaterial({ color: '#3d7593', roughness: 0.06, metalness: 0.35 }));
+      mirror.rotation.x = -Math.PI / 2;
+      mirror.position.y = 0.045;
+      group.add(mirror);
+      glossy.visible = false;
+      waterHigh = mirror;
     }
-    water.rotation.x = -Math.PI / 2;
-    water.position.y = 0.04;
-    group.add(water);
   }
 
   // Old city wall (brick with mortar bumps)
@@ -351,8 +371,10 @@ export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
       // outward normal for a CCW ring (math orientation in x/z)
       const nrm = new THREE.Vector3(dz / len, 0, -dx / len);
       // slightly darker plinth line at the bottom for depth
-      mb4(bmb, x0, z0, x1, z1, 0, 0.6, nrm, wallColor.clone().multiplyScalar(0.78), edgeRun, len);
-      mb4(bmb, x0, z0, x1, z1, 0.6, height, nrm, wallColor, edgeRun, len);
+      // baked ambient occlusion: darkest where the wall meets the ground, fading out by ~2.5 m
+      const aoTop = Math.min(2.5, height);
+      wallBand(bmb, x0, z0, x1, z1, 0, aoTop, nrm, wallColor.clone().multiplyScalar(0.5), wallColor, edgeRun, len);
+      if (height > aoTop) wallBand(bmb, x0, z0, x1, z1, aoTop, height, nrm, wallColor, wallColor.clone().multiplyScalar(1.04), edgeRun, len);
       edgeRun += len;
     }
     addFlatPolygon(bmb, ring, height, roofColor);
@@ -375,6 +397,8 @@ export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
     group,
     footprints,
     walls: data.cw,
+    waterHigh,
+    waterLow,
     water: data.w.map((ring) => {
       let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
       for (let i = 0; i < ring.length; i += 2) {
@@ -389,15 +413,16 @@ export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
   };
 }
 
-function mb4(mb: MeshBuilder, x0: number, z0: number, x1: number, z1: number, y0: number, y1: number, n: THREE.Vector3, c: THREE.Color, run: number, len: number) {
+function wallBand(mb: MeshBuilder, x0: number, z0: number, x1: number, z1: number, y0: number, y1: number, n: THREE.Vector3, bottom: THREE.Color, top: THREE.Color, run: number, len: number) {
   const s = 3; // metres per plaster tile
-  mb.quad(
+  mb.quadGrad(
     new THREE.Vector3(x0, y0, z0),
     new THREE.Vector3(x1, y0, z1),
     new THREE.Vector3(x1, y1, z1),
     new THREE.Vector3(x0, y1, z0),
     n,
-    c,
+    bottom,
+    top,
     [[run / s, y0 / s], [(run + len) / s, y0 / s], [(run + len) / s, y1 / s], [run / s, y1 / s]]
   );
 }
