@@ -687,8 +687,46 @@ function raceSocket(ws: WebSocket) {
 }
 
 export class Lobby extends DurableObject<Env> {
+  /** city leaderboards: top 20 per board ("race:<district>" fastest first, "fish" / "rich" biggest first) */
+  private lbHits = new Map<string, { t: number; n: number }>();
+  private async leaderboard(request: Request, url: URL): Promise<Response> {
+    const okBoard = (b: string) => /^(race:[a-z]{3,12}|fish|rich)$/.test(b);
+    const noStore = { 'cache-control': 'no-store' };
+    if (request.method === 'GET') {
+      const b = url.searchParams.get('b') ?? '';
+      if (!okBoard(b)) return Response.json({ error: 'bad_board' }, { status: 400 });
+      const top = (await this.ctx.storage.get<Array<{ name: string; v: number; at: number }>>('lb:' + b)) ?? [];
+      return Response.json({ top: top.map(({ name, v }) => ({ name, v })) }, { headers: noStore });
+    }
+    if (request.method !== 'POST') return Response.json({ error: 'method_not_allowed' }, { status: 405 });
+    const ip = request.headers.get('CF-Connecting-IP') || 'local';
+    const now = Date.now();
+    const hit = this.lbHits.get(ip);
+    if (hit && now - hit.t < 60_000) { if (++hit.n > 20) return Response.json({ error: 'slow_down' }, { status: 429 }); } else this.lbHits.set(ip, { t: now, n: 1 });
+    if (this.lbHits.size > 5000) this.lbHits.clear();
+    let body: { b?: unknown; name?: unknown; v?: unknown };
+    try { body = await request.json(); } catch { return Response.json({ error: 'bad_json' }, { status: 400 }); }
+    const b = String(body.b ?? '');
+    if (!okBoard(b)) return Response.json({ error: 'bad_board' }, { status: 400 });
+    const name = String(body.name ?? '').replace(/[<>&"\u0000-\u001f]/g, '').trim().slice(0, 16) || 'แมว';
+    const v = Number(body.v);
+    const lower = b.startsWith('race:');
+    const max = lower ? 600 : b === 'fish' ? 100 : 10_000_000;
+    if (!Number.isFinite(v) || v <= (lower ? 5 : 0) || v > max) return Response.json({ error: 'bad_value' }, { status: 400 });
+    const key = 'lb:' + b;
+    const top = (await this.ctx.storage.get<Array<{ name: string; v: number; at: number }>>(key)) ?? [];
+    const mine = top.find((e) => e.name === name);
+    if (mine) { if (lower ? v < mine.v : v > mine.v) { mine.v = Math.round(v * 100) / 100; mine.at = now; } }
+    else top.push({ name, v: Math.round(v * 100) / 100, at: now });
+    top.sort((x, y) => (lower ? x.v - y.v : y.v - x.v));
+    top.length = Math.min(top.length, 20);
+    await this.ctx.storage.put(key, top);
+    return Response.json({ ok: true, rank: top.findIndex((e) => e.name === name) + 1 }, { headers: noStore });
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === '/api/lb') return this.leaderboard(request, url);
     if (url.pathname === '/ws-race' && request.headers.get('Upgrade') === 'websocket') {
       const pair = new WebSocketPair();
       pair[1].accept();
@@ -886,6 +924,10 @@ export default {
     if (pathname === '/api/ai-coach') {
       if (request.method !== 'POST') return Response.json({ error: 'method_not_allowed' }, { status: 405 });
       return handleAiCoach(request, env);
+    }
+    if (pathname === '/api/lb') {
+      const stub = env.LOBBY.get(env.LOBBY.idFromName('race'));
+      return stub.fetch(request);
     }
     if (pathname === '/ws-race') {
       const stub = env.LOBBY.get(env.LOBBY.idFromName('race'));
