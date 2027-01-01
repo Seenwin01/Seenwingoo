@@ -58,6 +58,7 @@
       #crouchBtn.on { background: #e4b548; color: #1d1a14; }
       #rainBtn.on { background: #3b5b86; }
       #marketBtn.on { background: #8a2a1e; border-color: #d4af53; }
+      #viewBtn.on { background: #3b5b3b; }
       #fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.25s; z-index: 7; }
       #fade.on { opacity: 1; }
       body.touch #help { display: none; }
@@ -71,6 +72,7 @@
       <div id="title" class="panel"><b id="placeName">ประตูท่าแพ เชียงใหม่</b><span id="subTitle">ต้นแบบเมืองจริง 3 มิติ · เดินไปที่โต๊ะเกมเพื่อเข้าเล่น</span></div>
       <div id="actions">
         <button class="btn" id="marketBtn" type="button">🏮 ถนนคนเดิน: ปิด</button>
+        <button class="btn" id="viewBtn" type="button">🎥 มุมกล้อง</button>
         <button class="btn" id="timeBtn" type="button">☀️ กลางวัน</button>
         <button class="btn" id="rainBtn" type="button">🌤 ฝนหยุด</button>
         <button class="btn" id="soundBtn" type="button" aria-label="เสียง">🔊</button>
@@ -83,7 +85,7 @@
 
     <div id="fade"></div>
     <div id="help" class="panel">
-      <kbd>W A S D</kbd> เดิน · <kbd>Shift</kbd> วิ่ง · <kbd>Space</kbd> กระโดด · <kbd>C</kbd> หมอบ (ค้าง) · <kbd>F</kbd> ตะครุบ · ลากเมาส์หมุนกล้อง · <kbd>E</kbd> เข้าเล่นเกม / ดูร้าน
+      <kbd>W A S D</kbd> เดิน · <kbd>Shift</kbd> วิ่ง · <kbd>Space</kbd> กระโดด · <kbd>C</kbd> หมอบ (ค้าง) · <kbd>F</kbd> ตะครุบ · ลากเมาส์หมุนกล้อง · <kbd>E</kbd> เข้าเล่นเกม / ดูร้าน · <kbd>V</kbd> มุมแมว
     </div>
 
     <div id="prompt" class="panel"><div id="promptText"></div><button class="btn gold" id="enterBtn" type="button">เข้าเล่น</button></div>
