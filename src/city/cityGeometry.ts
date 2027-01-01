@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { makeSurface } from './realism';
+import { photoMaterialParams, tileFor, type PhotoSet } from './photo';
 
 /** Matches the compact format produced by worker/city.ts */
 export interface CityData {
@@ -209,6 +210,8 @@ const BUILDING_PALETTES: Record<number, string[]> = {
   3: ['#d9d4c8', '#cfc8ba', '#e2ddd2'],
   4: ['#f3ede2', '#e6ddd0', '#ece3d3'],
 };
+const DIRT = new THREE.Color().setRGB(0.5, 0.46, 0.4);
+const STAIN = new THREE.Color().setRGB(0.8, 0.79, 0.76);
 const ROOF_COLORS: Record<number, string[]> = {
   0: ['#a6543d', '#8f4a37', '#7f6a5a', '#9c8b78', '#b0684e'],
   1: ['#8c7a68', '#9a8c7b', '#7d6e60'],
@@ -232,14 +235,26 @@ export interface BuiltCity {
   counts: { buildings: number; roads: number; water: number; green: number };
 }
 
-export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
+export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoSet | null = null): BuiltCity {
   const group = new THREE.Group();
   const footprints: BuiltCity['footprints'] = [];
 
   const high = quality === 'high';
-  const grassS = makeSurface('grass');
-  const asphaltS = makeSurface('asphalt');
-  const brickS = makeSurface('brick');
+  // Procedural textures are only generated when the photo-scanned set isn't available
+  const grassS = photo ? null : makeSurface('grass');
+  const asphaltS = photo ? null : makeSurface('asphalt');
+  const brickS = photo ? null : makeSurface('brick');
+  const lin = (r: number, g: number, b: number) => new THREE.Color().setRGB(r, g, b);
+  if (photo) {
+    // UV units per mesh: ground/parks 6 m, roads 9 m, city wall 2.4 m, buildings 3 m
+    tileFor(photo.grass, 6);
+    tileFor(photo.asphalt, 9);
+    tileFor(photo.brick, 2.4);
+    tileFor(photo.plaster, 3);
+    tileFor(photo.roof, 3);
+  }
+  const grassParams = (): THREE.MeshStandardMaterialParameters =>
+    photo ? photoMaterialParams(photo.grass, 0.9) : { map: grassS!.map, normalMap: grassS!.normalMap, roughnessMap: grassS!.roughnessMap };
 
   // Ground (grass)
   const groundSize = data.half * 2 + 600;
@@ -248,7 +263,9 @@ export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
   for (let i = 0; i < uvAttr.count; i++) uvAttr.setXY(i, uvAttr.getX(i) * (groundSize / 6), uvAttr.getY(i) * (groundSize / 6));
   const ground = new THREE.Mesh(
     groundGeo,
-    new THREE.MeshStandardMaterial({ color: '#8c9c6c', map: grassS.map, normalMap: grassS.normalMap, roughnessMap: grassS.roughnessMap, normalScale: new THREE.Vector2(0.8, 0.8) })
+    photo
+      ? new THREE.MeshStandardMaterial({ ...grassParams(), color: lin(0.5, 0.95, 0.5) }) // photo grass is straw-coloured: push it to a tropical green
+      : new THREE.MeshStandardMaterial({ color: '#8c9c6c', ...grassParams(), normalScale: new THREE.Vector2(0.8, 0.8) })
   );
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = high;
@@ -256,26 +273,39 @@ export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
 
   // Parks (greener grass on top of the ground)
   const greenMb = new MeshBuilder(6);
-  const green = new THREE.Color('#7f9a5c');
+  const green = photo ? lin(0.42, 1.02, 0.42) : new THREE.Color('#7f9a5c');
   for (const ring of data.g) addFlatPolygon(greenMb, ring, 0.02, green);
+  // damp, mossy strip along moat and pond edges (imperfection: water-side grass is darker)
+  const moss = photo ? lin(0.26, 0.55, 0.26) : new THREE.Color('#5f7a45');
+  for (const ring of data.w) addRibbon(greenMb, ring, 3.2, 0.015, moss, true);
   if (!greenMb.empty) {
-    const gm = new THREE.Mesh(greenMb.build(), new THREE.MeshStandardMaterial({ vertexColors: true, map: grassS.map, normalMap: grassS.normalMap, roughnessMap: grassS.roughnessMap }));
+    const gm = new THREE.Mesh(greenMb.build(), new THREE.MeshStandardMaterial({ vertexColors: true, ...grassParams() }));
     gm.receiveShadow = high;
     group.add(gm);
   }
 
   // Roads (asphalt grain, matte; footways lighter) — vertex colour tints the shared asphalt texture
   const roadMb = new MeshBuilder(9);
-  const roadColors = [new THREE.Color('#5d5e60'), new THREE.Color('#6e6f71'), new THREE.Color('#d8c7a6'), new THREE.Color('#77787a')];
+  const roadColors = photo
+    ? [lin(1, 1, 1), lin(1.12, 1.12, 1.1), lin(1.9, 1.72, 1.4), lin(1.25, 1.24, 1.2)]
+    : [new THREE.Color('#5d5e60'), new THREE.Color('#6e6f71'), new THREE.Color('#d8c7a6'), new THREE.Color('#77787a')];
   const order = [2, 3, 1, 0];
+  const rc = new THREE.Color();
   for (const kind of order) {
     const y = 0.06 + order.indexOf(kind) * 0.012;
-    for (const [line, width, k] of data.r) if (k === kind) addRibbon(roadMb, line, width, y, roadColors[k], true);
+    data.r.forEach(([line, width, k], ri) => {
+      if (k !== kind) return;
+      // every street was resurfaced at a different time: ±9 % tone variation
+      rc.copy(roadColors[k]).multiplyScalar(0.91 + hash01(ri + 101) * 0.18);
+      addRibbon(roadMb, line, width, y, rc, true);
+    });
   }
   if (!roadMb.empty) {
     const rm = new THREE.Mesh(
       roadMb.build(),
-      new THREE.MeshStandardMaterial({ vertexColors: true, map: asphaltS.map, normalMap: asphaltS.normalMap, roughnessMap: asphaltS.roughnessMap, normalScale: new THREE.Vector2(0.25, 0.25) })
+      photo
+        ? new THREE.MeshStandardMaterial({ vertexColors: true, ...photoMaterialParams(photo.asphalt, 0.6) })
+        : new THREE.MeshStandardMaterial({ vertexColors: true, map: asphaltS!.map, normalMap: asphaltS!.normalMap, roughnessMap: asphaltS!.roughnessMap, normalScale: new THREE.Vector2(0.25, 0.25) })
     );
     rm.receiveShadow = high;
     group.add(rm);
@@ -327,7 +357,9 @@ export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
   if (!wallMb.empty) {
     const wallMesh = new THREE.Mesh(
       wallMb.build(),
-      new THREE.MeshStandardMaterial({ vertexColors: true, map: brickS.map, normalMap: brickS.normalMap, roughnessMap: brickS.roughnessMap, normalScale: new THREE.Vector2(1.3, 1.3) })
+      photo
+        ? new THREE.MeshStandardMaterial({ vertexColors: true, ...photoMaterialParams(photo.brick, 1.2), color: lin(1.15, 1.1, 1.08) })
+        : new THREE.MeshStandardMaterial({ vertexColors: true, map: brickS!.map, normalMap: brickS!.normalMap, roughnessMap: brickS!.roughnessMap, normalScale: new THREE.Vector2(1.3, 1.3) })
     );
     wallMesh.castShadow = high;
     wallMesh.receiveShadow = high;
@@ -336,7 +368,8 @@ export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
 
   // Buildings — one merged mesh with vertex colours
   const bmb = new MeshBuilder(3);
-  const plasterS = makeSurface('plaster');
+  const roofMb = new MeshBuilder(3);
+  const plasterS = photo ? null : makeSurface('plaster');
   const tmp = new THREE.Color();
   data.b.forEach(([ringIn, h, kind], idx) => {
     const ring = ringIn.slice();
@@ -372,26 +405,43 @@ export function buildCity(data: CityData, quality: 'high' | 'low'): BuiltCity {
       const nrm = new THREE.Vector3(dz / len, 0, -dx / len);
       // slightly darker plinth line at the bottom for depth
       // baked ambient occlusion: darkest where the wall meets the ground, fading out by ~2.5 m
+      // grime: splash-back dirt is brownish, not just darker
       const aoTop = Math.min(2.5, height);
-      wallBand(bmb, x0, z0, x1, z1, 0, aoTop, nrm, wallColor.clone().multiplyScalar(0.5), wallColor, edgeRun, len);
-      if (height > aoTop) wallBand(bmb, x0, z0, x1, z1, aoTop, height, nrm, wallColor, wallColor.clone().multiplyScalar(1.04), edgeRun, len);
+      const dirt = wallColor.clone().multiply(DIRT);
+      wallBand(bmb, x0, z0, x1, z1, 0, aoTop, nrm, dirt, wallColor, edgeRun, len);
+      const streak = height - 0.9; // rain-water stains just under the roof edge
+      if (streak > aoTop + 0.3) {
+        wallBand(bmb, x0, z0, x1, z1, aoTop, streak, nrm, wallColor, wallColor.clone().multiplyScalar(1.04), edgeRun, len);
+        wallBand(bmb, x0, z0, x1, z1, streak, height, nrm, wallColor.clone().multiplyScalar(1.04), wallColor.clone().multiply(STAIN), edgeRun, len);
+      } else if (height > aoTop) {
+        wallBand(bmb, x0, z0, x1, z1, aoTop, height, nrm, wallColor, wallColor.clone().multiplyScalar(1.04), edgeRun, len);
+      }
       edgeRun += len;
     }
-    addFlatPolygon(bmb, ring, height, roofColor);
+    addFlatPolygon(roofMb, ring, height, roofColor);
     footprints.push({ ring, minX, minZ, maxX, maxZ, h: height });
   });
-  const bMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    map: plasterS.map,
-    normalMap: plasterS.normalMap,
-    roughnessMap: plasterS.roughnessMap,
-    normalScale: new THREE.Vector2(0.6, 0.6),
-    metalness: 0,
-  });
-  const bMesh = new THREE.Mesh(bmb.build(), bMat);
-  bMesh.castShadow = high;
-  bMesh.receiveShadow = high;
-  group.add(bMesh);
+  // photo plaster is mid-grey (≈0.26 linear): brighten so the cream/white palette reads correctly
+  const bMat = photo
+    ? new THREE.MeshStandardMaterial({ vertexColors: true, ...photoMaterialParams(photo.plaster, 0.8), color: lin(2.5, 2.5, 2.5) })
+    : new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        map: plasterS!.map,
+        normalMap: plasterS!.normalMap,
+        roughnessMap: plasterS!.roughnessMap,
+        normalScale: new THREE.Vector2(0.6, 0.6),
+        metalness: 0,
+      });
+  const roofMat = photo
+    ? new THREE.MeshStandardMaterial({ vertexColors: true, ...photoMaterialParams(photo.roof, 0.9), color: lin(2.1, 2.1, 2.1) })
+    : bMat;
+  for (const [mb, mat] of [[bmb, bMat], [roofMb, roofMat]] as const) {
+    if (mb.empty) continue;
+    const mesh = new THREE.Mesh(mb.build(), mat);
+    mesh.castShadow = high;
+    mesh.receiveShadow = high;
+    group.add(mesh);
+  }
 
   return {
     group,
@@ -516,7 +566,30 @@ export class CollisionGrid {
     }
   }
 
+  private trees = new Map<string, Array<[number, number]>>();
+
+  /** Tree trunks are solid too. */
+  addTrees(points: Array<[number, number, number]>) {
+    for (const [x, z] of points) {
+      const k = Math.floor(x / this.cell) + ',' + Math.floor(z / this.cell);
+      let arr = this.trees.get(k);
+      if (!arr) this.trees.set(k, (arr = []));
+      arr.push([x, z]);
+    }
+  }
+
+  private nearTree(x: number, z: number, r: number): boolean {
+    const cx = Math.floor(x / this.cell), cz = Math.floor(z / this.cell);
+    for (let i = cx - 1; i <= cx + 1; i++)
+      for (let j = cz - 1; j <= cz + 1; j++) {
+        const arr = this.trees.get(i + ',' + j);
+        if (arr) for (const [tx, tz] of arr) if (Math.hypot(tx - x, tz - z) < r) return true;
+      }
+    return false;
+  }
+
   blocked(x: number, z: number, radius: number): boolean {
+    if (this.trees.size && this.nearTree(x, z, 0.45 + radius)) return true;
     const k = Math.floor(x / this.cell) + ',' + Math.floor(z / this.cell);
     const list = this.cells.get(k);
     if (list) {
@@ -548,4 +621,62 @@ function distToSeg(px: number, pz: number, ax: number, az: number, bx: number, b
   let t = l2 > 0 ? ((px - ax) * dx + (pz - az) * dz) / l2 : 0;
   t = Math.max(0, Math.min(1, t));
   return Math.hypot(px - (ax + t * dx), pz - (az + t * dz));
+}
+
+/**
+ * Where trees go: rows along the moat banks (as around Chiang Mai's old city), scattered in parks,
+ * and a few in open ground — never on roads, in water, inside buildings or too close to each other.
+ * Returns [x, z, size 0..1].
+ */
+export function treeSpots(data: CityData, grid: CollisionGrid, avoid: Array<[number, number, number]> = []): Array<[number, number, number]> {
+  const out: Array<[number, number, number]> = [];
+  const taken = new Map<string, Array<[number, number]>>();
+  const C = 4;
+  const clear = (x: number, z: number, d: number) => {
+    const cx = Math.floor(x / C), cz = Math.floor(z / C);
+    for (let i = cx - 2; i <= cx + 2; i++)
+      for (let j = cz - 2; j <= cz + 2; j++) for (const [a, b] of taken.get(i + ',' + j) || []) if (Math.hypot(a - x, b - z) < d) return false;
+    return true;
+  };
+  const ok = (x: number, z: number, d: number) => {
+    if (Math.abs(x) > data.half - 4 || Math.abs(z) > data.half - 4) return false;
+    if (grid.blocked(x, z, 2.2) || grid.onRoad(x, z) || grid.onRoad(x + 2.5, z) || grid.onRoad(x - 2.5, z) || grid.onRoad(x, z + 2.5) || grid.onRoad(x, z - 2.5)) return false;
+    for (const [ax, az, r] of avoid) if (Math.hypot(ax - x, az - z) < r) return false;
+    return clear(x, z, d);
+  };
+  const add = (x: number, z: number, size: number) => {
+    out.push([x, z, size]);
+    const k = Math.floor(x / C) + ',' + Math.floor(z / C);
+    let arr = taken.get(k);
+    if (!arr) taken.set(k, (arr = []));
+    arr.push([x, z]);
+  };
+  // 1) moat banks: walk each water ring, step 9 m, try 4.5 m out on either side
+  data.w.forEach((ring, wi) => {
+    for (let i = 0; i < ring.length - 2; i += 2) {
+      const ax = ring[i], az = ring[i + 1], bx = ring[i + 2], bz = ring[i + 3];
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.5) continue;
+      const nx = -(bz - az) / len, nz = (bx - ax) / len;
+      for (let t = 4; t < len; t += 9) {
+        const px = ax + ((bx - ax) * t) / len, pz = az + ((bz - az) * t) / len;
+        for (const side of [1, -1]) {
+          const x = px + nx * 4.5 * side, z = pz + nz * 4.5 * side;
+          if (ok(x, z, 7)) add(x, z, 0.55 + hash01(i * 7 + wi + t) * 0.45);
+        }
+      }
+    }
+  });
+  // 2) parks and 3) open ground, on a jittered grid
+  const inPark = (x: number, z: number) => data.g.some((r) => pointInRing(x, z, r));
+  for (let x = -data.half; x < data.half; x += 7)
+    for (let z = -data.half; z < data.half; z += 7) {
+      const h = hash01(Math.floor(x * 13.1 + z * 7.7));
+      const jx = x + (hash01(Math.floor(x * 3 + z * 11)) - 0.5) * 5;
+      const jz = z + (hash01(Math.floor(x * 17 + z * 5)) - 0.5) * 5;
+      const park = inPark(jx, jz);
+      if (!park && h > 0.22) continue; // open ground: ~1 in 5 free spots
+      if (ok(jx, jz, park ? 6 : 8)) add(jx, jz, 0.3 + hash01(Math.floor(jx * 31 + jz)) * 0.7);
+    }
+  return out.slice(0, 900);
 }

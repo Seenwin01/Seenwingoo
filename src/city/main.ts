@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Cat } from './cat';
-import { buildCity, CollisionGrid, type BuiltCity, type CityData } from './cityGeometry';
+import { buildCity, CollisionGrid, treeSpots, type BuiltCity, type CityData } from './cityGeometry';
+import { buildTrees, loadHdriSky, loadPhotoSurfaces } from './photo';
 import { DustParticles, makeColorGradePass, setupSky } from './realism';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -41,7 +42,14 @@ const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 1500);
 /** signs & table rings: drawn after ambient occlusion / grading so they stay crisp and true-colour */
 const uiScene = new THREE.Scene();
 // Physical sky, also baked into an environment map → image-based lighting & reflections ("HDRI sky")
-const { sunDir } = setupSky(renderer, scene, 26, -62);
+const { sky: proceduralSky, sunDir } = setupSky(renderer, scene, 26, -62);
+// Debug-only lighting overrides for tuning on real devices: ?debug=1&exp=0.8&env=0.6&bg=1&sunI=2.6&hemi=0.2
+const tune = (() => {
+  const q = new URLSearchParams(location.search);
+  const num = (k: string) => (DEBUG && q.has(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : null);
+  return { exp: num('exp'), env: num('env'), bg: num('bg'), sunI: num('sunI'), hemi: num('hemi') };
+})();
+if (tune.exp !== null) renderer.toneMappingExposure = tune.exp;
 const hemi = new THREE.HemisphereLight('#e8f1ff', '#7a6a4f', 0.35);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight('#ffe2b8', 2.3);
@@ -536,6 +544,8 @@ async function start() {
   const loading = $('loading');
   const retry = $('retryBtn');
   const t0 = performance.now();
+  // photo-scanned textures download in parallel with the map data
+  const photoJob = loadPhotoSurfaces(quality === 'high', renderer.capabilities.getMaxAnisotropy() >= 8 ? 8 : 4);
   try {
     data = await loadCity();
   } catch (e) {
@@ -546,10 +556,12 @@ async function start() {
     retry.onclick = () => location.reload();
     return;
   }
+  $('loadText').textContent = 'กำลังโหลดพื้นผิวจากภาพถ่ายจริง...';
+  const photo = await photoJob;
   $('loadText').textContent = `กำลังสร้างอาคาร ${data.b.length.toLocaleString('th-TH')} หลัง และถนน ${data.r.length.toLocaleString('th-TH')} เส้น...`;
   await new Promise((r) => setTimeout(r, 30));
 
-  city = buildCity(data, quality);
+  city = buildCity(data, quality, photo);
   scene.add(city.group);
   grid = new CollisionGrid(city);
   $('placeName').textContent = data.name;
@@ -569,6 +581,28 @@ async function start() {
     const k = findFree(spawn.x + Math.cos(ang) * 7, spawn.y + Math.sin(ang) * 7);
     addKiosk(k.x, k.y, label, color);
   }
+
+  // trees (kept clear of the spawn point and the game tables)
+  const spots = treeSpots(data, grid, [[spawn.x, spawn.y, 13]]);
+  grid.addTrees(spots);
+  scene.add(buildTrees(spots, quality === 'high'));
+
+  // real photographed sky: swaps in when downloaded; shadows follow the sun in the photo
+  loadHdriSky(renderer, scene, quality === 'high', (hdri) => {
+    proceduralSky.visible = false;
+    if (hdri.sunDir.y > 0.12) sunDir.copy(hdri.sunDir);
+    sun.color.set('#fff3e2');
+    sun.intensity = tune.sunI ?? 2.6;
+    hemi.intensity = tune.hemi ?? 0.15;
+    scene.environmentIntensity = tune.env ?? 0.75;
+    scene.backgroundIntensity = tune.bg ?? 1;
+    // fog takes the sky's own horizon colour so distant streets melt into it
+    (scene.fog as THREE.Fog).color.copy(hdri.horizon).multiplyScalar(scene.backgroundIntensity);
+    if (DEBUG) (window as unknown as Record<string, unknown>).__citySky = { sun: sunDir.toArray(), horizon: hdri.horizon.toArray() };
+  }).then((ok) => {
+    if (DEBUG) (window as unknown as Record<string, unknown>).__cityHdri = ok;
+  });
+  if (DEBUG) (window as unknown as Record<string, unknown>).__cityPhoto = { photo: !!photo, trees: spots.length };
 
   // place-name labels (de-duplicated, nearest first)
   const seen = new Set<string>();
