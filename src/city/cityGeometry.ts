@@ -43,14 +43,14 @@ export function pointInRing(x: number, z: number, ring: number[]): boolean {
 }
 
 /** Small deterministic PRNG so the city looks the same on every visit. */
-function hash01(n: number): number {
+export function hash01(n: number): number {
   const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
   return s - Math.floor(s);
 }
 
 type UV = [number, number];
 
-class MeshBuilder {
+export class MeshBuilder {
   pos: number[] = [];
   nor: number[] = [];
   col: number[] = [];
@@ -173,6 +173,37 @@ function addRibbon(mb: MeshBuilder, line: number[], width: number, y: number, co
 }
 
 /** Extruded wall band along a polyline (the old city wall). */
+/** Is this city-wall way a closed outline (OSM maps thick walls as an area) rather than a centre line? */
+export function isWallOutline(line: number[]): boolean {
+  const n = line.length;
+  return n >= 8 && Math.hypot(line[0] - line[n - 2], line[1] - line[n - 1]) < 0.5 && Math.abs(signedArea(line)) > 8;
+}
+
+/** Solid brick block for a wall outline: side faces (ground grime → clean) plus a flat walkway on top. */
+function addWallPrism(mb: MeshBuilder, ringIn: number[], height: number, color: THREE.Color, top: THREE.Color) {
+  const ring = ringIn.slice(0, -2);
+  if (signedArea(ring) < 0) {
+    const rev: number[] = [];
+    for (let i = ring.length - 2; i >= 0; i -= 2) rev.push(ring[i], ring[i + 1]);
+    ring.splice(0, ring.length, ...rev);
+  }
+  const n = ring.length / 2;
+  let run = 0;
+  const dark = color.clone().multiplyScalar(0.62);
+  for (let i = 0; i < n; i++) {
+    const x0 = ring[i * 2], z0 = ring[i * 2 + 1];
+    const j = (i + 1) % n;
+    const x1 = ring[j * 2], z1 = ring[j * 2 + 1];
+    const len = Math.hypot(x1 - x0, z1 - z0);
+    if (len < 0.05) continue;
+    const nrm = new THREE.Vector3((z1 - z0) / len, 0, -(x1 - x0) / len);
+    const u0 = run / 2.4, u1 = (run + len) / 2.4, vh = height / 2.4;
+    mb.quadGrad(new THREE.Vector3(x0, 0, z0), new THREE.Vector3(x1, 0, z1), new THREE.Vector3(x1, height, z1), new THREE.Vector3(x0, height, z0), nrm, dark, color, [[u0, 0], [u1, 0], [u1, vh], [u0, vh]]);
+    run += len;
+  }
+  addFlatPolygon(mb, ring, height, top);
+}
+
 function addWall(mb: MeshBuilder, line: number[], width: number, height: number, color: THREE.Color, top: THREE.Color) {
   const hw = width / 2;
   const n = line.length / 2;
@@ -353,7 +384,10 @@ export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoS
 
   // Old city wall (brick with mortar bumps)
   const wallMb = new MeshBuilder(2.4);
-  for (const line of data.cw) addWall(wallMb, line, 3.6, 5.2, new THREE.Color('#ffffff'), new THREE.Color('#c9b9a8'));
+  for (const line of data.cw) {
+    if (isWallOutline(line)) addWallPrism(wallMb, line, 5.2, new THREE.Color('#ffffff'), new THREE.Color('#c9b9a8'));
+    else addWall(wallMb, line, 3.6, 5.2, new THREE.Color('#ffffff'), new THREE.Color('#c9b9a8'));
+  }
   if (!wallMb.empty) {
     const wallMesh = new THREE.Mesh(
       wallMb.build(),
@@ -550,6 +584,15 @@ export class CollisionGrid {
         }
     });
     for (const line of city.walls) {
+      if (isWallOutline(line)) {
+        let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+        for (let i = 0; i < line.length; i += 2) {
+          minX = Math.min(minX, line[i]); maxX = Math.max(maxX, line[i]);
+          minZ = Math.min(minZ, line[i + 1]); maxZ = Math.max(maxZ, line[i + 1]);
+        }
+        this.wallPolys.push({ ring: line, minX, minZ, maxX, maxZ });
+        continue;
+      }
       for (let i = 0; i < line.length / 2 - 1; i++) {
         const seg: [number, number, number, number] = [line[i * 2], line[i * 2 + 1], line[i * 2 + 2], line[i * 2 + 3]];
         const idx = this.wallSegs.push(seg) - 1;
@@ -567,6 +610,7 @@ export class CollisionGrid {
   }
 
   private trees = new Map<string, Array<[number, number]>>();
+  private wallPolys: Array<{ ring: number[]; minX: number; minZ: number; maxX: number; maxZ: number }> = [];
 
   /** Tree trunks are solid too. */
   addTrees(points: Array<[number, number, number]>) {
@@ -608,6 +652,11 @@ export class CollisionGrid {
         const [ax, az, bx, bz] = this.wallSegs[i];
         if (distToSeg(x, z, ax, az, bx, bz) < 1.8 + radius) return true;
       }
+    }
+    for (const w of this.wallPolys) {
+      if (x < w.minX - radius || x > w.maxX + radius || z < w.minZ - radius || z > w.maxZ + radius) continue;
+      if (pointInRing(x, z, w.ring)) return true;
+      for (const [ox, oz] of [[radius, 0], [-radius, 0], [0, radius], [0, -radius]]) if (pointInRing(x + ox, z + oz, w.ring)) return true;
     }
     // water blocks, unless a road (bridge) crosses it here
     if (this.inWater(x, z) && !this.onRoad(x, z)) return true;

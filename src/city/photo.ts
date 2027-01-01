@@ -7,15 +7,16 @@ import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
  * If anything fails to download in time the game keeps its procedural look.
  */
 
-export type PhotoKind = 'grass' | 'asphalt' | 'brick' | 'plaster' | 'roof';
+export type PhotoKind = 'grass' | 'asphalt' | 'brick' | 'plaster' | 'roof' | 'paving';
 
 /** Poly Haven id + real-world width of one texture tile in metres */
-const SURFACES: Record<PhotoKind, { id: string; metres: number }> = {
+const SURFACES: Record<PhotoKind, { id: string; metres: number; diff?: string }> = {
   grass: { id: 'leafy_grass', metres: 2 },
   asphalt: { id: 'asphalt_02', metres: 3 },
   brick: { id: 'red_brick_plaster_patch_02', metres: 1.5 },
   plaster: { id: 'plastered_wall_04', metres: 3.2 },
   roof: { id: 'grey_plaster_02', metres: 2 },
+  paving: { id: 'brick_floor_003', metres: 2, diff: 'diffuse' },
 };
 const SKY = 'kloofendal_48d_partly_cloudy_puresky';
 
@@ -56,9 +57,9 @@ export async function loadPhotoSurfaces(high: boolean, anisotropy: number, ms = 
     const kinds = Object.keys(SURFACES) as PhotoKind[];
     const loaded = await Promise.all(
       kinds.map(async (k) => {
-        const { id, metres } = SURFACES[k];
+        const { id, metres, diff } = SURFACES[k];
         const [map, normalMap, arm] = await Promise.all([
-          one(texUrl(id, 'diff'), true),
+          one(texUrl(id, diff ?? 'diff'), true),
           high ? one(texUrl(id, 'nor_gl'), false) : Promise.resolve(null),
           high ? one(texUrl(id, 'arm'), false) : Promise.resolve(null),
         ]);

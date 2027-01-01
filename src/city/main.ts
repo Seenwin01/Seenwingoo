@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Cat } from './cat';
 import { buildCity, CollisionGrid, treeSpots, type BuiltCity, type CityData } from './cityGeometry';
 import { buildTrees, loadHdriSky, loadPhotoSurfaces } from './photo';
+import { dressTown, type Town } from './plaza';
 import { DustParticles, makeColorGradePass, setupSky } from './realism';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -281,6 +282,7 @@ $('qualityBtn').addEventListener('click', () => {
 // ---------------------------------------------------------------------------
 // World state
 // ---------------------------------------------------------------------------
+let town: Town | null = null;
 const cat = new Cat();
 scene.add(cat.root);
 let city: BuiltCity | null = null;
@@ -478,6 +480,7 @@ function tick() {
   }
   cat.root.rotation.y = heading;
   cat.update(dt, moved);
+  town?.update(dt, cat.root.position, moved);
 
   // camera follows behind, gently
   const p = cat.root.position;
@@ -535,6 +538,7 @@ function tick() {
     w.__city = { fps, pos: [p.x, p.z], counts: city?.counts, near: nearKiosk?.label ?? null, heading, camYaw, dt, simTime, speed: moved, autoLowered };
     w.__cityBlocked = (x: number, z: number) => grid?.blocked(x, z, 0.45);
     w.__cityTeleport = (x: number, z: number) => { p.x = x; p.z = z; camTarget.set(x, 0.6, z); };
+    w.__cityCam = (yaw: number, pitch: number, dist: number) => { camYaw = yaw; camPitch = pitch; camDist = dist; };
     w.__cityKiosks = kiosks.map((k) => [k.pos.x, k.pos.z, k.label]);
   }
   requestAnimationFrame(tick);
@@ -582,8 +586,13 @@ async function start() {
     addKiosk(k.x, k.y, label, color);
   }
 
-  // trees (kept clear of the spawn point and the game tables)
-  const spots = treeSpots(data, grid, [[spawn.x, spawn.y, 13]]);
+  // gate plaza, shop fronts, power poles + cables, pigeons
+  town = dressTown(data, city, grid, quality === 'high', photo, new THREE.Vector2(spawn.x, spawn.y));
+  scene.add(town.group);
+  if (DEBUG) (window as unknown as Record<string, unknown>).__cityTown = { ...town.stats, plaza: town.plaza };
+
+  // trees (kept clear of the spawn point, the game tables and the open plaza)
+  const spots = treeSpots(data, grid, [[spawn.x, spawn.y, 13], ...(town.plaza ? [town.plaza] : [])]);
   grid.addTrees(spots);
   scene.add(buildTrees(spots, quality === 'high'));
 
