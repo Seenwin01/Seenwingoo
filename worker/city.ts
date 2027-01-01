@@ -10,6 +10,9 @@ const CACHE_SECONDS = 7 * 24 * 3600;
 
 export const CITY_PRESETS: Record<string, { lat: number; lon: number; nameTh: string }> = {
   thaphae: { lat: 18.78775, lon: 98.99345, nameTh: 'ประตูท่าแพ เชียงใหม่' },
+  kadluang: { lat: 18.7897, lon: 99.0012, nameTh: 'กาดหลวง · ริมแม่น้ำปิง เชียงใหม่' },
+  chediluang: { lat: 18.7878, lon: 98.984, nameTh: 'วัดเจดีย์หลวง · วัดพระสิงห์ เชียงใหม่' },
+  siphum: { lat: 18.795, lon: 98.9932, nameTh: 'แจ่งศรีภูมิ · คูเมือง เชียงใหม่' },
 };
 
 // Public Overpass instances, tried in order (each has a fair-use policy; results are cached for a week).

@@ -620,9 +620,81 @@ function ensureTicking() {
   if (tickTimer === null) tickTimer = setInterval(tick, 1000);
 }
 
+// ---------------------------------------------------------------------------
+// City race rooms (/ws-race): a thin relay for racing friends round the Tha Phae track.
+// Up to 4 cats per room; positions are relayed as-is (no server simulation), in-game coins only.
+// ---------------------------------------------------------------------------
+interface RacePeer { id: number; name: string; coat: string; ws: WebSocket; n: number; t0: number }
+const raceRooms = new Map<string, { peers: Map<number, RacePeer>; area: string; goAt: number; touched: number }>();
+let racePeerId = 1;
+function raceSend(ws: WebSocket, m: unknown) { try { ws.send(JSON.stringify(m)); } catch { /* closed */ } }
+function raceSocket(ws: WebSocket) {
+  let me: RacePeer | null = null;
+  let code = '';
+  const leave = () => {
+    const room = raceRooms.get(code);
+    if (!room || !me) return;
+    room.peers.delete(me.id);
+    for (const p of room.peers.values()) raceSend(p.ws, { t: 'left', id: me.id });
+    if (!room.peers.size) raceRooms.delete(code);
+    me = null;
+  };
+  ws.addEventListener('message', (ev) => {
+    if (typeof ev.data !== 'string' || ev.data.length > 600) return;
+    let m: Record<string, unknown>;
+    try { m = JSON.parse(ev.data); } catch { return; }
+    const now = Date.now();
+    if (m.t === 'join' && !me) {
+      code = String(m.room ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+      if (code.length < 4) return raceSend(ws, { t: 'err', msg: 'รหัสห้องไม่ถูกต้อง' });
+      const area = String(m.area ?? 'thaphae').slice(0, 20);
+      // tidy up rooms nobody touched for an hour
+      for (const [k, r] of raceRooms) if (now - r.touched > 3600_000) raceRooms.delete(k);
+      if (raceRooms.size > 500 && !raceRooms.has(code)) return raceSend(ws, { t: 'err', msg: 'ห้องเต็ม ลองใหม่ภายหลัง' });
+      let room = raceRooms.get(code);
+      if (!room) { room = { peers: new Map(), area, goAt: 0, touched: now }; raceRooms.set(code, room); }
+      if (room.area !== area) return raceSend(ws, { t: 'err', msg: 'ห้องนี้อยู่คนละย่าน' });
+      if (room.peers.size >= 4) return raceSend(ws, { t: 'err', msg: 'ห้องนี้ครบ 4 คนแล้ว' });
+      me = { id: racePeerId++, name: String(m.name ?? 'แมว').slice(0, 16), coat: String(m.coat ?? 'golden').slice(0, 12), ws, n: 0, t0: now };
+      raceSend(ws, { t: 'hello', id: me.id, peers: [...room.peers.values()].map((p) => ({ id: p.id, name: p.name, coat: p.coat })), racing: room.goAt > now - 180_000 && room.goAt > 0 });
+      for (const p of room.peers.values()) raceSend(p.ws, { t: 'peer', id: me.id, name: me.name, coat: me.coat });
+      room.peers.set(me.id, me);
+      return;
+    }
+    const room = raceRooms.get(code);
+    if (!room || !me) return;
+    room.touched = now;
+    // at most ~20 messages a second per cat
+    if (now - me.t0 > 1000) { me.t0 = now; me.n = 0; }
+    if (++me.n > 20) return;
+    if (m.t === 'pos') {
+      const out = { t: 'pos', id: me.id, x: Number(m.x) || 0, z: Number(m.z) || 0, h: Number(m.h) || 0, s: Number(m.s) || 0, p: Number(m.p) || 0 };
+      for (const p of room.peers.values()) if (p !== me) raceSend(p.ws, out);
+    } else if (m.t === 'start') {
+      if (room.goAt && now < room.goAt + 150_000) return;
+      room.goAt = now + 5000;
+      for (const p of room.peers.values()) raceSend(p.ws, { t: 'go', in: 5000 });
+    } else if (m.t === 'fin') {
+      const time = Math.max(0, Math.min(999, Number(m.time) || 0));
+      for (const p of room.peers.values()) raceSend(p.ws, { t: 'fin', id: me.id, time });
+    } else if (m.t === 'reset') {
+      room.goAt = 0;
+      for (const p of room.peers.values()) raceSend(p.ws, { t: 'reset' });
+    }
+  });
+  ws.addEventListener('close', leave);
+  ws.addEventListener('error', leave);
+}
+
 export class Lobby extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === '/ws-race' && request.headers.get('Upgrade') === 'websocket') {
+      const pair = new WebSocketPair();
+      pair[1].accept();
+      raceSocket(pair[1]);
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
     if (url.pathname === '/api/health') {
       // Public endpoint: expose only what the game UI needs, no server internals.
       return Response.json(
@@ -814,6 +886,10 @@ export default {
     if (pathname === '/api/ai-coach') {
       if (request.method !== 'POST') return Response.json({ error: 'method_not_allowed' }, { status: 405 });
       return handleAiCoach(request, env);
+    }
+    if (pathname === '/ws-race') {
+      const stub = env.LOBBY.get(env.LOBBY.idFromName('race'));
+      return stub.fetch(request);
     }
     if (pathname === '/ws' || pathname === '/api/health' || pathname === '/api/rooms') {
       const stub = env.LOBBY.get(env.LOBBY.idFromName('lobby'));
