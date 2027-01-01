@@ -202,6 +202,20 @@ export class Signals {
     return best;
   }
 
+  /** nearest junction within 30 m whose pedestrian signal is showing walk (for the crossing beeps) */
+  walkingNear(x: number, z: number): { d: number; x: number; z: number; fast: boolean } | null {
+    let best: { d: number; x: number; z: number; fast: boolean } | null = null;
+    for (const j of this.js) {
+      const d = Math.hypot(x - j.x, z - j.z);
+      if (d > 30 || (best && d > best.d)) continue;
+      for (let g = 0; g < 2; g++) {
+        const p = this.phase(j, g), o = this.phase(j, 1 - g);
+        if (p === 'red' && (o === 'go' || o === 'amber')) { best = { d, x: j.x, z: j.z, fast: o === 'amber' }; break; }
+      }
+    }
+    return best;
+  }
+
   /** may a pedestrian at (x, z) step off the kerb here? (only matters right at a signalled junction) */
   pedOk(x: number, z: number): boolean {
     for (const j of this.js) {

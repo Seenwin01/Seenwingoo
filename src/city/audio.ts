@@ -250,6 +250,38 @@ export class CitySound {
     this.murmur.gain.setTargetAtTime(Math.min(1, level) * 0.2, ctx.currentTime, 0.6);
   }
 
+  /** pedestrian-crossing beep (one short pip; call it in a rhythm while the green figure shows) */
+  crossingBeep(vol: number, pan = 0) {
+    if (!this.ctx || vol <= 0.001) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = 2400;
+    const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 2400; f.Q.value = 4;
+    const g = ctx.createGain();
+    this.env(g, t, 0.05 * vol, 0.003, 0.05);
+    const pn = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    if (pn) { pn.pan.value = Math.max(-0.9, Math.min(0.9, pan)); o.connect(f).connect(g).connect(pn).connect(this.master); } else o.connect(f).connect(g).connect(this.master);
+    o.start(t); o.stop(t + 0.08);
+  }
+
+  /** breeze in the trees and between the buildings: low rushing noise with slow gusts */
+  private windGain: GainNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  setWind(k: number) {
+    if (!this.ctx) return;
+    const ctx = this.ctx;
+    if (!this.windGain) {
+      const src = this.loopNoise();
+      this.windFilter = ctx.createBiquadFilter(); this.windFilter.type = 'lowpass'; this.windFilter.frequency.value = 500; this.windFilter.Q.value = 0.7;
+      const lfo = ctx.createOscillator(); lfo.frequency.value = 0.09;
+      const lfoG = ctx.createGain(); lfoG.gain.value = 260;
+      lfo.connect(lfoG).connect(this.windFilter.frequency);
+      this.windGain = ctx.createGain(); this.windGain.gain.value = 0;
+      src.connect(this.windFilter).connect(this.windGain).connect(this.master);
+      lfo.start();
+    }
+    this.windGain.gain.setTargetAtTime(Math.min(1, k) * 0.07, ctx.currentTime, 1.2);
+  }
+
   /** coins on the counter */
   coin() {
     if (!this.ctx) return;

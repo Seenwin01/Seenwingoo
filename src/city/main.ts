@@ -374,6 +374,9 @@ runBtn.addEventListener('pointercancel', () => (runHeld = false));
 
 $('backBtn').addEventListener('click', () => (location.href = '/'));
 $('viewBtn').addEventListener('click', toggleView);
+// phones: the settings live in a ☰ menu; tapping the scene closes it
+$('menuBtn').addEventListener('click', (e) => { $('actions').classList.toggle('open'); e.stopPropagation(); });
+canvas.addEventListener('pointerdown', () => $('actions').classList.remove('open'));
 $('qualityBtn').addEventListener('click', () => {
   quality = autoLowered ? 'high' : quality === 'high' ? 'low' : 'high';
   try {
@@ -399,6 +402,7 @@ let props: ReturnType<typeof buildProps> | null = null;
 let groundAt: (x: number, z: number) => number = () => 0;
 let groundY = 0;
 let setPuddles: (k: number) => void = () => {};
+let beepT = 0;
 let marketUi: MarketUI | null = null;
 /** solid for the cat: buildings, walls, trees, poles, water — and people */
 const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r) || !!props?.hit(x, z, r));
@@ -701,6 +705,20 @@ function tick() {
     sound.setEngine(ne ? { ...ne, pan: panOf(ne.x, ne.z) } : null);
   }
   sound.update(atmos.time, atmos.rainAmt);
+  // crossing beeps while the green figure shows (faster as it is about to change)
+  if (signals) {
+    const w = signals.walkingNear(cat.root.position.x, cat.root.position.z);
+    beepT -= dt;
+    if (w && beepT <= 0) { beepT = w.fast ? 0.18 : 0.42; sound.crossingBeep(Math.max(0, 1 - w.d / 30), panOf(w.x, w.z)); }
+  }
+  // street chatter from the people around (the market has its own murmur), and the breeze
+  if (!market && crowd) {
+    const cp = cat.root.position;
+    let near = 0;
+    for (const [x, z] of crowd.positions()) if (Math.abs(x - cp.x) < 14 && Math.abs(z - cp.z) < 14) near++;
+    sound.setCrowd(Math.min(1, near / 7) * 0.55 * (1 - atmos.rainAmt * 0.6));
+  }
+  sound.setWind(0.35 + atmos.rainAmt * 0.9 + (atmos.time === 'night' ? -0.1 : 0));
   if (town) {
     const f = town.stats.flying();
     if (f > lastFlying) sound.flutter(f - lastFlying);
