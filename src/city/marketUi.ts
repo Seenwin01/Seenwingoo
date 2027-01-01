@@ -7,8 +7,8 @@
 import * as THREE from 'three';
 import { KINDS, STAMP_KINDS, type Market, type Stall } from './market';
 import type { CitySound } from './audio';
+import { wallet } from './wallet';
 
-const START_COINS = 200;
 const REWARD = 100;
 
 function load<T>(key: string, fallback: T): T {
@@ -45,7 +45,8 @@ const CSS = `
 const STAMP_SHORT: Record<string, string> = { khaosoi: 'ข้าว<br>ซอย', umbrella: 'ร่ม', lantern: 'โคม', cloth: 'ผ้า<br>ทอ', silver: 'เงิน' };
 
 export class MarketUI {
-  coins = load<number>('city_coins', START_COINS);
+  get coins() { return wallet.get(); }
+  set coins(v: number) { wallet.set(v); }
   stamps = new Set<number>(load<number[]>('city_stamps', []));
   bag = load<Record<string, number>>('city_bag', {});
   done = load<boolean>('city_market_done', false);
@@ -80,6 +81,7 @@ export class MarketUI {
     this.bubble.visible = false;
     scene.add(this.bubble);
     this.renderHud();
+    wallet.on(() => this.renderHud());
   }
 
   private bubbleTexture() {
@@ -167,7 +169,6 @@ export class MarketUI {
     const [name, price] = info.menu[i] ?? [];
     if (!name || this.coins < price) return false;
     this.coins -= price;
-    save('city_coins', this.coins);
     this.sound.coin();
     if (info.food) {
       this.bubbleT = 2.6;
@@ -180,8 +181,7 @@ export class MarketUI {
     // a little pocket money comes back when you're broke, so nobody gets stuck
     if (this.coins < 20) {
       this.coins += 100;
-      save('city_coins', this.coins);
-      setTimeout(() => this.toast('เจ้าของร้านใจดี ให้เหรียญเพิ่ม 100 🪙'), 2800);
+        setTimeout(() => this.toast('เจ้าของร้านใจดี ให้เหรียญเพิ่ม 100 🪙'), 2800);
     }
     this.renderPanel();
     this.renderHud();
@@ -196,8 +196,7 @@ export class MarketUI {
     this.sound.stamp();
     if (this.stamps.size >= 5) {
       this.coins += REWARD;
-      save('city_coins', this.coins);
-      if (!this.done) { this.done = true; save('city_market_done', true); }
+        if (!this.done) { this.done = true; save('city_market_done', true); }
       setTimeout(() => this.sound.fanfare(), 250);
       this.toast(`✨ สะสมครบ 5 ตราแล้ว! ✨<br>ได้รางวัล ${REWARD} 🪙 และฉายา <b>"นักช้อปถนนคนเดิน"</b>`, 4.5);
     } else {

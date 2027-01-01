@@ -590,6 +590,10 @@ export class Crowd {
   ground: ((x: number, z: number) => number) | null = null;
   /** traffic-light check for stepping off the kerb (pedestrian signals) */
   crossOk: ((x: number, z: number) => boolean) | null = null;
+  /** an open business at (x, z) that draws window-shoppers in (set by the business game) */
+  pull: ((x: number, z: number) => { nx: number; nz: number; chance: number; mine: boolean; x: number; z: number } | null) | null = null;
+  /** someone stepped into a business (for the little coin sound at the player's shops) */
+  onVisit: ((x: number, z: number, mine: boolean) => void) | null = null;
   private vendorTimer = 0;
   private paths: Path[];
   private vertexCells = new Map<string, Array<[number, number]>>();
@@ -844,8 +848,10 @@ export class Crowd {
         a.check -= dt;
         if (a.check <= 0 && a.mode === 'walk') {
           a.check = 1.2 + Math.random();
+          const biz = this.pull?.(a.pos.x, a.pos.z) ?? null;
           const shop = this.shops.find((s) => Math.hypot(s.x - a.pos.x, s.z - a.pos.z) < 2.0);
-          if (shop && Math.random() < (umbrella ? 0.05 : this.market ? 0.45 : 0.28)) { a.mode = 'browse'; a.timer = 3 + Math.random() * 5; a.face = Math.atan2(-shop.nx, -shop.nz); }
+          if (biz && !umbrella && Math.random() < biz.chance) { a.mode = 'browse'; a.timer = 4 + Math.random() * 6; a.face = Math.atan2(-biz.nx, -biz.nz); this.onVisit?.(biz.x, biz.z, biz.mine); }
+          else if (shop && Math.random() < (umbrella ? 0.05 : this.market ? 0.45 : 0.28)) { a.mode = 'browse'; a.timer = 3 + Math.random() * 5; a.face = Math.atan2(-shop.nx, -shop.nz); }
           else if (gate && this.town?.inPlaza(a.pos.x, a.pos.z) && !umbrella && Math.random() < 0.3) { a.mode = 'photo'; a.timer = 3.5 + Math.random() * 3; a.face = Math.atan2(gate.x - a.pos.x, gate.z - a.pos.z); }
           else if (a.follower && Math.random() < 0.1) { a.mode = 'idle'; a.chat = true; a.timer = 5 + Math.random() * 5; }
           else if (Math.random() < 0.04) { a.mode = 'idle'; a.timer = 2 + Math.random() * 3; }

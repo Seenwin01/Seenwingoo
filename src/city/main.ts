@@ -9,6 +9,9 @@ import { Traffic } from './vehicles';
 import { CitySound } from './audio';
 import { buildMarket, marketDefaultOn, type Market } from './market';
 import { MarketUI } from './marketUi';
+import { Business } from './business';
+import { BusinessUI } from './businessUi';
+import { wallet } from './wallet';
 import { tileStatic } from './tiles';
 import { buildStreetDetails } from './streets';
 import { Dogs } from './dogs';
@@ -309,9 +312,11 @@ function addKiosk(x: number, z: number, label: string, color: string) {
 // ---------------------------------------------------------------------------
 const keys = new Set<string>();
 window.addEventListener('keydown', (e) => {
+  // typing a price into a panel: don't walk the cat or press E
+  if ((e.target as HTMLElement | null)?.tagName === 'INPUT') return;
   keys.add(e.code);
   if (e.code === 'KeyE' || e.code === 'Enter') tryEnter();
-  if (e.code === 'Escape') marketUi?.close();
+  if (e.code === 'Escape') { marketUi?.close(); bizUi?.close(); }
   if (e.code === 'KeyV' && !e.repeat) toggleView();
   if (e.code === 'Space' && !e.repeat) doJump();
   if (e.code === 'KeyF' && !e.repeat) startPounce();
@@ -429,8 +434,12 @@ let groundY = 0;
 let setPuddles: (k: number) => void = () => {};
 let beepT = 0;
 let marketUi: MarketUI | null = null;
+let business: Business | null = null;
+let bizUi: BusinessUI | null = null;
+let nearPlot: ReturnType<Business['nearest']> = null;
+let visitSoundT = 0;
 /** solid for the cat: buildings, walls, trees, poles, water — and people */
-const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r) || !!props?.hit(x, z, r));
+const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r) || !!props?.hit(x, z, r) || !!business?.hit(x, z, r));
 const cat = new Cat();
 scene.add(cat.root);
 let city: BuiltCity | null = null;
@@ -442,6 +451,7 @@ let nearKiosk: Kiosk | null = null;
 function tryEnter() {
   if (nearKiosk) location.href = '/';
   else if (marketUi?.near && !marketUi.open) marketUi.openNear();
+  else if (nearPlot && bizUi) bizUi.openPlot(nearPlot);
 }
 $('enterBtn').addEventListener('click', tryEnter);
 
@@ -517,6 +527,13 @@ function drawMini(px: number, pz: number, heading: number) {
     miniCtx.arc(W / 2 + (sx2 - px) * k, W / 2 + (sz2 - pz) * k, 5, 0, Math.PI * 2);
     miniCtx.fill();
     miniCtx.stroke();
+  }
+  // business game: your shops in gold, shops for sale in red
+  for (const sh of business?.st.shops ?? []) {
+    if (sh.owner !== 'me' && !sh.ask) continue;
+    const pl = business!.plotOf(sh);
+    miniCtx.fillStyle = sh.owner === 'me' ? '#ffcf3f' : '#e0483a';
+    miniCtx.fillRect(W / 2 + (pl.x - px) * k - 3, W / 2 + (pl.z - pz) * k - 3, 6, 6);
   }
   for (const kk of kiosks) {
     miniCtx.fillStyle = '#f5d27a';
@@ -803,6 +820,14 @@ function tick() {
     if (d < 2.6) nearKiosk = k;
   }
   const prompt = $('prompt');
+  // business game: run any game hours that passed, the shop front the cat stands at
+  if (business && bizUi) {
+    business.update({ rain: atmos.rainAmt, market: !!market });
+    business.setNight(atmos.night);
+    bizUi.update(dt);
+    nearPlot = business.nearest(p.x, p.z);
+    visitSoundT -= dt;
+  }
   if (marketUi && market) {
     marketUi.update(dt, p, catY + 1.1);
     market.update(dt, p, marketUi.stamps);
@@ -817,6 +842,10 @@ function tick() {
     const stampNote = st.stamp >= 0 && !marketUi.stamps.has(st.stamp) ? '<br>⭐ ร้านนี้มีตราประทับ!' : '';
     $('promptText').innerHTML = `<b>ร้าน${label}</b>${stampNote}<br>${isTouch ? 'แตะปุ่มเพื่อดูร้าน' : 'กด E หรือคลิกปุ่มเพื่อดูร้าน'}`;
     $('enterBtn').textContent = 'ดูร้าน';
+    prompt.style.display = 'block';
+  } else if (nearPlot && bizUi && !bizUi.isOpen) {
+    $('promptText').innerHTML = `${bizUi.promptFor(nearPlot)}<br>${isTouch ? 'แตะปุ่มเพื่อดู' : 'กด E หรือคลิกปุ่มเพื่อดู'}`;
+    $('enterBtn').textContent = business?.shopAt(nearPlot.id) ? 'ดูร้าน' : 'ดูห้อง';
     prompt.style.display = 'block';
   } else prompt.style.display = 'none';
 
@@ -949,6 +978,26 @@ async function start() {
   scene.add(props.group);
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityProps = props.stats;
   crowd.addDiners(props.seats, quality === 'high');
+  // business game: rentable shophouse bays, signs of every business, customers from the crowd
+  {
+    const centre = town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y);
+    const pr = props;
+    business = new Business(town, data, centre, quality === 'high',
+      (x, z) => !!pr.hit(x, z, 1.0) || !!market?.hit(x, z, 1.5) || kiosks.some((k) => Math.hypot(k.pos.x - x, k.pos.z - z) < 4) || Math.hypot(spawn.x - x, spawn.y - z) < 5,
+      { pay: (d) => (d <= 0 ? (wallet.add(-d), true) : wallet.spend(d)), charge: (d) => wallet.add(-d) });
+    scene.add(business.group);
+    bizUi = new BusinessUI(business, sound);
+    crowd.pull = (x, z) => business!.pull(x, z);
+    crowd.onVisit = (x, z, mine) => {
+      if (!mine || visitSoundT > 0) return;
+      const d = Math.hypot(x - cat.root.position.x, z - cat.root.position.z);
+      if (d < 14) { sound.coin(); visitSoundT = 2.5; }
+    };
+    if (DEBUG) {
+      const w = window as unknown as Record<string, unknown>;
+      w.__cityBiz = business; w.__cityBizUi = bizUi; w.__cityWallet = wallet;
+    }
+  }
   mark('crowd');
   scene.add(crowd.group);
   if (DEBUG) { (window as unknown as Record<string, unknown>).__cityCrowd = () => crowd?.stats(); (window as unknown as Record<string, unknown>).__cityCrowdObj = crowd; }
