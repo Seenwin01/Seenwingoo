@@ -1,0 +1,129 @@
+/**
+ * Long fur for the Persian cat: shell rendering.
+ *
+ * The body surface is repeated N times (all shells in ONE geometry → one draw call), each copy pushed further out
+ * along the skinned normal. The fragment shader keeps a pixel only where a hair strand of that length exists:
+ * strands are columns of a 3D cell grid in the rest pose, so a hair stays in place through all its shells and
+ * thins towards the tip. Hair droops with gravity, is combed back along the body and swings with the cat's motion.
+ * Per-vertex hair length: long ruff round the neck and chest, bushy tail, short face and paws.
+ */
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
+export interface Coat {
+  id: string; name: string;
+  /** coat base, a slightly darker shade, a lighter shade (ruff / belly), the hair tip colour and how much of it */
+  base: [number, number, number]; shade: [number, number, number]; light: [number, number, number];
+  tip: [number, number, number]; tipAmt: number;
+  /** how white the underside, ruff, muzzle and paws are (0..1) */
+  under: number;
+  eye: 'copper' | 'green' | 'blue';
+  nose: string;
+}
+
+export const COATS: Coat[] = [
+  { id: 'golden', name: 'ชินชิลล่าทอง', base: [216, 174, 120], shade: [178, 130, 78], light: [248, 240, 226], tip: [170, 122, 70], tipAmt: 0.18, under: 1, eye: 'green', nose: '#c0625a' },
+  { under: 0.5, id: 'white', name: 'ขาว', base: [242, 238, 230], shade: [214, 204, 192], light: [252, 250, 246], tip: [255, 255, 255], tipAmt: 0.25, eye: 'copper', nose: '#eaa4a6' },
+  { under: 0.5, id: 'cream', name: 'ครีม', base: [238, 210, 164], shade: [214, 178, 126], light: [248, 232, 204], tip: [250, 236, 210], tipAmt: 0.3, eye: 'copper', nose: '#e39a8c' },
+  { under: 0.5, id: 'chinchilla', name: 'ชินชิลล่าเงิน', base: [236, 236, 234], shade: [206, 206, 208], light: [250, 250, 250], tip: [92, 92, 100], tipAmt: 0.55, eye: 'green', nose: '#d9828a' },
+  { under: 0.5, id: 'red', name: 'ส้ม', base: [220, 128, 58], shade: [190, 100, 42], light: [240, 176, 112], tip: [236, 150, 80], tipAmt: 0.3, eye: 'copper', nose: '#c9725e' },
+  { under: 0.5, id: 'black', name: 'ดำ', base: [46, 42, 40], shade: [30, 28, 28], light: [74, 66, 60], tip: [92, 78, 66], tipAmt: 0.3, eye: 'copper', nose: '#3a2f2e' },
+];
+
+/** Repeat a surface `layers` times as shells, with per-vertex hair length from `len(restPosition)`. */
+export function shellGeometry(base: THREE.BufferGeometry, layers: number, len: (p: THREE.Vector3) => number, pattern: (u: number, v: number) => { stripe: number; white: number }) {
+  const src = base.index ? base.toNonIndexed() : base.clone();
+  const pos = src.getAttribute('position') as THREE.BufferAttribute;
+  const uv = src.getAttribute('uv') as THREE.BufferAttribute;
+  const lenArr = new Float32Array(pos.count);
+  // the coat pattern of each part (shade / white amount), baked per vertex: the colours come from uniforms
+  const coatArr = new Float32Array(pos.count * 2);
+  const p = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    lenArr[i] = len(p.fromBufferAttribute(pos, i));
+    const c = pattern(uv.getX(i), uv.getY(i));
+    coatArr[i * 2] = Math.min(1, c.stripe); coatArr[i * 2 + 1] = c.white;
+  }
+  src.setAttribute('aCoat', new THREE.BufferAttribute(coatArr, 2));
+  const copies: THREE.BufferGeometry[] = [];
+  for (let l = 1; l <= layers; l++) {
+    const g = src.clone();
+    g.setAttribute('aLen', new THREE.BufferAttribute(lenArr, 1));
+    g.setAttribute('aLayer', new THREE.BufferAttribute(new Float32Array(pos.count).fill(l / layers), 1));
+    copies.push(g);
+  }
+  return mergeGeometries(copies)!;
+}
+
+export interface FurUniforms {
+  uFurLen: { value: number }; uGravity: { value: number }; uComb: { value: number }; uSway: { value: THREE.Vector3 };
+  uTip: { value: THREE.Color }; uTipAmt: { value: number }; uDensity: { value: number };
+  uBase: { value: THREE.Color }; uShade: { value: THREE.Color }; uLight: { value: THREE.Color }; uUnder: { value: number };
+}
+
+/** A lit fur-shell material; `map` colours the coat, the shader cuts it into hair strands. */
+export function furShellMaterial(opts: { length: number; comb: number; density: number }) {
+  const u: FurUniforms = {
+    uFurLen: { value: opts.length }, uGravity: { value: 0.3 }, uComb: { value: opts.comb }, uSway: { value: new THREE.Vector3() },
+    uTip: { value: new THREE.Color(1, 1, 1) }, uTipAmt: { value: 0.25 }, uDensity: { value: opts.density },
+    uBase: { value: new THREE.Color() }, uShade: { value: new THREE.Color() }, uLight: { value: new THREE.Color() }, uUnder: { value: 1 },
+  };
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0 });
+  mat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, u);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>
+attribute float aLayer; attribute float aLen; attribute vec2 aCoat;
+uniform float uFurLen; uniform float uGravity; uniform float uComb; uniform vec3 uSway;
+varying vec3 vRest; varying float vLayer; varying vec2 vCoat;`)
+      .replace('#include <skinning_vertex>', `#include <skinning_vertex>
+vRest = position; vLayer = aLayer; vCoat = aCoat;
+float fl = uFurLen * aLen;
+transformed += normalize(objectNormal) * fl * aLayer;
+float droop = aLayer * aLayer * fl;
+transformed += (vec3(0.0, -uGravity, -uComb) + uSway) * droop;`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+uniform vec3 uTip; uniform float uTipAmt; uniform float uDensity;
+uniform vec3 uBase; uniform vec3 uShade; uniform vec3 uLight; uniform float uUnder;
+varying vec3 vRest; varying float vLayer; varying vec2 vCoat;
+float furHash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+{
+  // one hair per cell; hairs come in soft locks (clump) of different lengths
+  vec3 cell = floor(vRest * uDensity);
+  float strand = furHash(cell);
+  float clump = furHash(floor(vRest * uDensity * 0.16) + 17.0);
+  float reach = mix(strand, 1.0, 0.25) * (0.55 + 0.45 * clump);
+  if (reach < vLayer * 0.95 + 0.03) discard;
+  // coat colour: base → darker shade → white underside, with a little variation hair to hair
+  diffuseColor.rgb = mix(mix(uBase, uShade, vCoat.x), uLight, min(1.0, vCoat.y * uUnder)) * (0.9 + 0.2 * strand);
+  // darker near the skin (self-shadowing), lighter or tipped at the ends
+  diffuseColor.rgb *= mix(0.74 + 0.12 * min(1.0, vCoat.y * uUnder), 1.05, vLayer); // pale fur shows less root shadow
+  diffuseColor.rgb = mix(diffuseColor.rgb, uTip, smoothstep(0.5, 1.0, vLayer) * uTipAmt);
+}`);
+  };
+  mat.customProgramCacheKey = () => 'catfur';
+  return { mat, u };
+}
+
+/** hair length over the body (rest pose, life-size metres, rig space: +z forward, y up) */
+export function bodyHair(p: THREE.Vector3) {
+  const ruff = Math.exp(-((p.z - 0.18) ** 2) / (2 * 0.045 ** 2)); // the mane round the neck and chest
+  const belly = THREE.MathUtils.smoothstep(0.2, 0.15, p.y);
+  const rump = THREE.MathUtils.smoothstep(-0.12, -0.2, p.z) * 0.3;
+  return 1 + ruff * 0.75 + belly * 0.35 + rump;
+}
+export function legHair(p: THREE.Vector3) {
+  // full "trousers" on the hind legs, short on the lower leg, tufts between the toes
+  return 0.2 + THREE.MathUtils.smoothstep(0.02, 0.15, p.y) * (p.z < 0 ? 1.0 : 0.75);
+}
+export const tailHair = () => 2.0;
+/** head (head-local metres: +z = face): short on the flat face, full cheeks, longer at the back */
+export function headHair(p: THREE.Vector3) {
+  const face = THREE.MathUtils.smoothstep(0.008, 0.03, p.z);
+  const eyes = Math.exp(-(((Math.abs(p.x) - 0.0215) ** 2) + (p.y - 0.009) ** 2) / (2 * 0.013 ** 2)) * THREE.MathUtils.smoothstep(0.015, 0.03, p.z);
+  const cheek = THREE.MathUtils.smoothstep(0.02, 0.045, Math.abs(p.x)) * THREE.MathUtils.smoothstep(0.01, -0.02, p.y) * 0.6;
+  const back = THREE.MathUtils.smoothstep(0.0, -0.04, p.z) * 0.6;
+  return Math.max(0.08, 0.85 - face * 0.72 - eyes * 0.8 + cheek + back);
+}

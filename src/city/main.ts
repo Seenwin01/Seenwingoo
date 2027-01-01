@@ -13,6 +13,7 @@ import { Business } from './business';
 import { buildPark, type Park } from './activity';
 import { Fx } from './fx';
 import { CameraRig } from './camrig';
+import { COATS } from './catfur';
 import { BusinessUI } from './businessUi';
 import { wallet } from './wallet';
 import { tileStatic } from './tiles';
@@ -424,7 +425,18 @@ let nearPlot: ReturnType<Business['nearest']> = null;
 let visitSoundT = 0;
 /** solid for the cat: buildings, walls, trees, poles, water — and people */
 const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r) || !!props?.hit(x, z, r) || !!business?.hit(x, z, r) || !!park?.hit(x, z, r));
-const cat = new Cat();
+// a long-haired Persian: fur shells (more layers = fuller coat)
+const cat = new Cat(quality === 'high' ? 14 : isTouch ? 7 : 10);
+{
+  const coatBtn = document.getElementById('coatBtn');
+  const label = () => { if (coatBtn) coatBtn.textContent = `🐈 ขน: ${cat.coat.name}`; };
+  label();
+  coatBtn?.addEventListener('click', () => {
+    const i = COATS.findIndex((c) => c.id === cat.coat.id);
+    cat.setCoat(COATS[(i + 1) % COATS.length].id);
+    label();
+  });
+}
 scene.add(cat.root);
 let city: BuiltCity | null = null;
 let grid: CollisionGrid | null = null;
@@ -868,6 +880,7 @@ function tick() {
     w.__cityCam = (yaw: number, pitch: number, dist: number) => { camYaw = yaw; camPitch = pitch; camDist = dist; camSnap = true; };
     w.__cityRig = () => ({ colliders: rig.colliders, dist: rig.distance, fp: rig.firstPersonAmount });
     w.__cityView = toggleView;
+    w.__cityCat = cat;
     w.__cityKiosks = kiosks.map((k) => [k.pos.x, k.pos.z, k.label]);
   }
   dbg?.end();

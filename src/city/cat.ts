@@ -1,8 +1,11 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { bodyHair, COATS, furShellMaterial, headHair, legHair, shellGeometry, tailHair, type Coat, type FurUniforms } from './catfur';
 
 /*
- * An orange-and-white tabby built like a real domestic cat, then drawn at 1.25× life size so it
- * reads well from the third-person camera.
+ * A long-haired Persian cat built like a real cat (cobby body, round head, flat face, big round eyes, small
+ * low-set ears), drawn at 1.25× life size so it reads well from the third-person camera. Long fur comes from
+ * shell rendering (catfur.ts): a full mane, bushy tail, "trousers" on the hind legs, short hair on the face.
  *
  * Anatomy (life-size metres, +z = forward, y = up, origin on the ground under the body)
  *  - spine chain  pelvis → mid-spine → chest → neck → head, flexes in the gallop
@@ -27,9 +30,9 @@ const S = 1.25; // display scale (close to life size; a touch bigger so it reads
 // ---------------------------------------------------------------------------
 // Fur textures (canvas): u runs around a body part, v along it
 // ---------------------------------------------------------------------------
-const ORANGE: [number, number, number] = [222, 138, 62];
-const STRIPE: [number, number, number] = [160, 82, 30];
-const WHITE: [number, number, number] = [246, 238, 226];
+// coat colours (Persian coats are solid or tipped: base, a darker and a lighter shade)
+let coat: Coat = COATS[0];
+const loadCoat = () => { try { return COATS.find((c) => c.id === localStorage.getItem('city_cat_coat')) ?? COATS[0]; } catch { return COATS[0]; } };
 
 export function hash(x: number, y: number) {
   const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
@@ -60,8 +63,8 @@ function furTexture(fn: FurFn, w = 256, h = 256): THREE.CanvasTexture {
       const { stripe, white } = fn(u, v);
       // fine fibre noise + broad colour variation so the coat isn't flat
       const fib = vnoise(u * 90, v * 14) * 0.5 + vnoise(u * 200, v * 30) * 0.5;
-      let col = mix3(ORANGE, STRIPE, Math.min(1, stripe));
-      col = mix3(col, WHITE, white);
+      let col = mix3(coat.base, coat.shade, Math.min(1, stripe));
+      col = mix3(col, coat.light, Math.min(1, white * coat.under));
       const k = 0.86 + fib * 0.26;
       const i = (y * w + x) * 4;
       img.data[i] = Math.min(255, col[0] * k);
@@ -276,6 +279,12 @@ export class Cat {
   private eyes: THREE.Group[] = [];
   private ears: THREE.Group[] = [];
   private shadowBlob: THREE.Mesh;
+  /** coat-coloured materials and the pattern that paints them (rebuilt when the coat changes) */
+  private coatMats: Array<[THREE.MeshPhysicalMaterial, FurFn]> = [];
+  private furU: FurUniforms[] = [];
+  private eyeMat!: THREE.MeshPhysicalMaterial;
+  private noseMat!: THREE.MeshStandardMaterial;
+  coat: Coat;
 
   private phase = 0;
   private time = 0;
@@ -295,7 +304,9 @@ export class Cat {
   private airT = 0;
   private wiggleT = 0;
 
-  constructor() {
+  constructor(private layers = 12) {
+    coat = loadCoat();
+    this.coat = coat;
     this.root.add(this.rig);
     this.rig.scale.setScalar(S);
 
@@ -336,35 +347,27 @@ export class Cat {
 
     // ---- fur materials -------------------------------------------------
     const nrm = furNormal();
+    // Persian: a solid coat, slightly darker along the back, lighter in the ruff, bib and belly
     // body: up = u 0.25, belly = u 0.75; v 0 = rump, 1 = neck
-    const bodyMat = furMaterial((u, v) => {
-      const up = Math.cos((u - 0.25) * Math.PI * 2); // 1 on the back, -1 on the belly
-      const wob = Math.sin(u * Math.PI * 4) * 0.35 + vnoise(u * 8, v * 3) * 0.6;
-      const mackerel = smooth(0.55, 0.85, Math.sin((v * 10 + wob) * Math.PI * 2) * 0.5 + 0.5) * smooth(-0.35, 0.2, up);
-      const spineLine = smooth(0.82, 0.97, up) * 0.6;
-      const white = smooth(-0.35, -0.6, up) + smooth(0.78, 0.98, v) * smooth(0.1, -0.5, up); // belly + bib
-      return { stripe: Math.max(mackerel, spineLine) * 0.95, white: Math.min(1, white) };
-    }, nrm);
-    // legs: u 0.25 = front of leg, v 0 = top, 1 = toes; white socks
-    const legMat = furMaterial((u, v) => {
-      const rings = smooth(0.6, 0.9, Math.sin((v * 6 + Math.sin(u * Math.PI * 2) * 0.15) * Math.PI * 2) * 0.5 + 0.5) * smooth(0.75, 0.3, v);
-      return { stripe: rings * 0.8, white: smooth(0.62, 0.78, v) };
-    }, nrm);
-    const tailMat = furMaterial((_u, v) => {
-      const rings = smooth(0.45, 0.75, Math.sin(v * 9 * Math.PI * 2) * 0.5 + 0.5);
-      return { stripe: Math.max(rings * 0.95, smooth(0.86, 0.96, v)), white: 0 };
-    }, nrm);
-    // head (sphere UVs: u 0.25 = face, v 1 = top)
-    const headMat = furMaterial((u, v) => {
-      const du = Math.abs(((u - 0.25 + 1.5) % 1) - 0.5); // 0 at the face centre line
-      // the tabby "M" / forehead lines and cheek stripes
-      const lines = smooth(0.7, 0.9, Math.sin((du * 38) * Math.PI) * 0.5 + 0.5) * smooth(0.6, 0.72, v) * smooth(0.2, 0.08, du);
-      const crown = smooth(0.82, 0.92, v) * 0.5;
-      const cheek = smooth(0.7, 0.9, Math.sin(v * 30) * 0.5 + 0.5) * smooth(0.14, 0.2, du) * smooth(0.32, 0.26, du) * smooth(0.38, 0.5, v) * smooth(0.62, 0.52, v);
-      const white = smooth(0.5, 0.36, v) * smooth(0.22, 0.08, du);
-      return { stripe: Math.max(lines, crown, cheek), white };
-    }, nrm);
-    const whiteMat = furMaterial(() => ({ stripe: 0, white: 1 }), nrm);
+    const bodyFn: FurFn = (u, v) => {
+      const up = Math.cos((u - 0.25) * Math.PI * 2);
+      const n = vnoise(u * 10, v * 6) * 0.25;
+      const bib = smooth(0.7, 0.92, v) * smooth(0.55, -0.1, up); // chest and the ruff under the chin
+      return { stripe: smooth(0.2, 1, up) * 0.35 + n, white: Math.min(1, smooth(-0.1, -0.6, up) + bib * 1.2) };
+    };
+    const legFn: FurFn = (u, v) => ({ stripe: 0.12 + vnoise(v * 9, 3) * 0.15, white: Math.min(1, smooth(0.25, 0.7, v) + smooth(0.2, -0.6, Math.cos((u - 0.25) * Math.PI * 2)) * 0.6) });
+    const tailFn: FurFn = (u, v) => ({ stripe: 0.15 + vnoise(u * 6, v * 12) * 0.2, white: 0.3 + vnoise(u * 5, v * 8) * 0.2 });
+    const headFn: FurFn = (u, v) => {
+      const du = Math.abs(((u - 0.25 + 1.5) % 1) - 0.5);
+      // faint darker lines on the forehead, golden crown, white muzzle, chin and lower cheeks
+      const lines = smooth(0.72, 0.92, Math.sin(du * 38 * Math.PI) * 0.5 + 0.5) * smooth(0.6, 0.72, v) * smooth(0.16, 0.06, du) * 0.45;
+      return { stripe: smooth(0.7, 0.95, v) * 0.3 + lines, white: Math.min(1, smooth(0.54, 0.4, v) + smooth(0.5, 0.42, v) * smooth(0.3, 0.2, du) * 0.3) };
+    };
+    const bodyMat = furMaterial(bodyFn, nrm), legMat = furMaterial(legFn, nrm), tailMat = furMaterial(tailFn, nrm), headMat = furMaterial(headFn, nrm);
+    this.coatMats.push([bodyMat, bodyFn], [legMat, legFn], [tailMat, tailFn], [headMat, headFn]);
+    const whiteFn: FurFn = () => ({ stripe: 0, white: 0.35 });
+    const whiteMat = furMaterial(whiteFn, nrm);
+    this.coatMats.push([whiteMat, whiteFn]);
 
     // ---- skinned body parts ---------------------------------------------
     const bones: THREE.Bone[] = [];
@@ -386,17 +389,18 @@ export class Cat {
       [-0.075, 0.06, 0.063, 0.214], [-0.02, 0.058, 0.063, 0.21], [0.03, 0.063, 0.073, 0.2], [0.08, 0.066, 0.08, 0.193],
       [0.125, 0.061, 0.078, 0.194], [0.158, 0.054, 0.07, 0.205], [0.18, 0.047, 0.058, 0.222], [0.2, 0.043, 0.05, 0.24],
       [0.218, 0.04, 0.044, 0.258],
-    ].map(([z, w, h, y]) => ({ c: V(0, y, z), w, h }));
-    addSkinned(
-      loft(smoothSecs(torsoSecs, 4), chainWeights([0.2, 0.47, 0.75, 0.93], [bi(this.pelvis), bi(this.spine), bi(this.chest), bi(this.neck)]), 28),
-      bodyMat
-    );
+    ].map(([z, w, h, y]) => ({ c: V(0, y, z), w: w * 1.12, h: h * 1.08 })); // cobby: broad, deep chest
+    const furParts: Array<[THREE.BufferGeometry, (p: THREE.Vector3) => number, FurFn]> = [];
+    const torsoGeo = loft(smoothSecs(torsoSecs, 4), chainWeights([0.2, 0.47, 0.75, 0.93], [bi(this.pelvis), bi(this.spine), bi(this.chest), bi(this.neck)]), 28);
+    addSkinned(torsoGeo, bodyMat);
+    furParts.push([torsoGeo, bodyHair, bodyFn]);
 
     // legs: tube through the joint chain, thick at the thigh/shoulder, slim at the wrist, round paw
     for (const leg of this.legs) {
       const [a, b, c, d] = leg.def.joints;
       const lerp = (p: THREE.Vector3, q: THREE.Vector3, t: number) => p.clone().lerp(q, t);
-      const thick = leg.def.front ? [0.036, 0.027, 0.019, 0.0145] : [0.056, 0.036, 0.019, 0.0135];
+      // Persian legs: short and thick-boned
+      const thick = (leg.def.front ? [0.036, 0.027, 0.019, 0.0145] : [0.056, 0.036, 0.019, 0.0135]).map((t) => t * 1.22);
       // upper limb starts inside the body so the haunch / shoulder blends into the torso
       const top = a.clone().add(V(-leg.def.side * 0.012, 0.045, leg.def.front ? 0.0 : 0.005));
       const secs: Sec[] = [
@@ -412,17 +416,31 @@ export class Cat {
       ];
       const [b0, b1, b2] = leg.bones;
       const par = leg.def.front ? this.chest : this.pelvis;
-      addSkinned(loft(smoothSecs(secs, 3), chainWeights([0.12, 0.28, 0.45, 0.72, 0.82], [bi(par), bi(b0), bi(b1), bi(b1), bi(b2)]), 14), legMat);
+      const legGeo = loft(smoothSecs(secs, 3), chainWeights([0.12, 0.28, 0.45, 0.72, 0.82], [bi(par), bi(b0), bi(b1), bi(b1), bi(b2)]), 14);
+      addSkinned(legGeo, legMat);
+      furParts.push([legGeo, legHair, legFn]);
     }
 
     // tail: tapering tube with a rounded tip
     const tailSecs: Sec[] = [];
     for (let i = 0; i <= TAIL_N; i++) {
-      const r = 0.017 - (i / TAIL_N) * 0.007;
+      const r = 0.016 - (i / TAIL_N) * 0.005;
       tailSecs.push({ c: J.tail.clone().add(V(0, 0, 0.012 - TAIL_SEG * i)), w: r, h: r });
     }
     const tailIdx = this.tail.map(bi);
-    addSkinned(loft(smoothSecs(tailSecs, 2), chainWeights(tailSecs.map((_, i) => i / TAIL_N), [bi(this.pelvis), ...tailIdx]), 12), tailMat);
+    const tailGeo = loft(smoothSecs(tailSecs, 2), chainWeights(tailSecs.map((_, i) => i / TAIL_N), [bi(this.pelvis), ...tailIdx]), 12);
+    addSkinned(tailGeo, tailMat);
+    furParts.push([tailGeo, tailHair, tailFn]);
+
+    // ---- long fur: all body shells in one skinned mesh (one draw call) ----
+    const bodyShells = mergeGeometries(furParts.map(([g, fn, pat]) => shellGeometry(g, this.layers, fn, pat)))!;
+    const bodyFur = furShellMaterial({ length: 0.021, comb: 0.5, density: 900 });
+    this.furU.push(bodyFur.u);
+    const shells = new THREE.SkinnedMesh(bodyShells, bodyFur.mat);
+    shells.frustumCulled = false;
+    shells.renderOrder = 1;
+    this.rig.add(shells);
+    shells.bind(skeleton);
 
     // ---- head (rigid, parented to the head bone) --------------------------
     const head = new THREE.Group();
@@ -435,23 +453,23 @@ export class Cat {
       head.add(mesh);
       return mesh;
     };
-    // cranium: slightly oversized (kitten-like proportions read as "cute")
-    mk(new THREE.SphereGeometry(0.047, 28, 20), headMat, V(0, 0.004, 0.0), V(1.08, 0.9, 0.98));
-    // cheeks / whisker pads / chin (white)
-    mk(new THREE.SphereGeometry(0.027, 16, 12), headMat, V(0.022, -0.014, 0.016), V(1, 0.85, 1));
-    mk(new THREE.SphereGeometry(0.027, 16, 12), headMat, V(-0.022, -0.014, 0.016), V(1, 0.85, 1));
-    // muzzle: a short, slightly pointed snout with two soft whisker pads
-    mk(new THREE.SphereGeometry(0.02, 16, 12), whiteMat, V(0, -0.014, 0.036), V(1.15, 0.8, 0.95));
-    mk(new THREE.SphereGeometry(0.0125, 14, 10), whiteMat, V(0.0085, -0.018, 0.046), V(1, 0.8, 0.8));
-    mk(new THREE.SphereGeometry(0.0125, 14, 10), whiteMat, V(-0.0085, -0.018, 0.046), V(1, 0.8, 0.8));
-    mk(new THREE.SphereGeometry(0.011, 12, 8), whiteMat, V(0, -0.03, 0.034), V(1, 0.65, 1));
-    // nose leather (pink, slightly glossy) + bridge
-    const pink = new THREE.MeshStandardMaterial({ color: '#e7a09a', roughness: 0.45 });
-    mk(new THREE.SphereGeometry(0.0062, 12, 8), pink, V(0, -0.006, 0.054), V(1.3, 0.75, 0.8));
+    // Persian head: big round cranium, full cheeks and a flat face (short broad muzzle set back into the face)
+    const furry: THREE.Mesh[] = [];
+    furry.push(mk(new THREE.SphereGeometry(0.052, 30, 22), headMat, V(0, 0.004, -0.006), V(1.12, 0.97, 0.82))); // flat-faced
+    furry.push(mk(new THREE.SphereGeometry(0.03, 18, 14), headMat, V(0.027, -0.013, 0.012), V(1, 0.9, 0.9)));
+    furry.push(mk(new THREE.SphereGeometry(0.03, 18, 14), headMat, V(-0.027, -0.013, 0.012), V(1, 0.9, 0.9)));
+    furry.push(mk(new THREE.SphereGeometry(0.02, 16, 12), whiteMat, V(0, -0.017, 0.037), V(1.3, 0.78, 0.55)));
+    furry.push(mk(new THREE.SphereGeometry(0.0125, 14, 10), whiteMat, V(0.0095, -0.02, 0.043), V(1, 0.8, 0.6)));
+    furry.push(mk(new THREE.SphereGeometry(0.0125, 14, 10), whiteMat, V(-0.0095, -0.02, 0.043), V(1, 0.8, 0.6)));
+    furry.push(mk(new THREE.SphereGeometry(0.011, 12, 8), whiteMat, V(0, -0.031, 0.034), V(1, 0.6, 0.8)));
+    // nose: short and set high, right between the eyes (the Persian "break")
+    this.noseMat = new THREE.MeshStandardMaterial({ color: coat.nose, roughness: 0.45 });
+    mk(new THREE.SphereGeometry(0.0058, 12, 8), this.noseMat, V(0, -0.003, 0.05), V(1.35, 0.8, 0.6));
     const mouthMat = new THREE.MeshStandardMaterial({ color: '#5a3a36', roughness: 0.6 });
-    mk(new THREE.BoxGeometry(0.0011, 0.007, 0.002), mouthMat, V(0, -0.0145, 0.0555));
+    mk(new THREE.BoxGeometry(0.0011, 0.006, 0.002), mouthMat, V(0, -0.012, 0.0505));
     // eyes: amber iris with a vertical slit pupil, glossy cornea; scaled flat to blink
-    const irisTex = (() => {
+    const irisTex = this.irisTexture();
+    const irisTexOld = (() => {
       const c = document.createElement('canvas');
       c.width = c.height = 128;
       const g = c.getContext('2d')!;
@@ -474,24 +492,26 @@ export class Cat {
       t.colorSpace = THREE.SRGBColorSpace;
       return t;
     })();
+    void irisTexOld;
     const eyeMat = new THREE.MeshPhysicalMaterial({ map: irisTex, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.03 });
+    this.eyeMat = eyeMat;
     const lidMat = new THREE.MeshStandardMaterial({ color: '#2b1a12', roughness: 0.7 });
     for (const sx of [1, -1]) {
       const eye = new THREE.Group();
-      eye.position.set(sx * 0.021, 0.01, 0.036);
-      eye.rotation.set(0, sx * 0.32, sx * -0.12); // eyes face forward-outward, almond tilt
+      eye.position.set(sx * 0.0215, 0.009, 0.042);
+      eye.rotation.set(0, sx * 0.2, 0); // big, round, facing forward (Persian)
       head.add(eye);
-      const lid = new THREE.Mesh(new THREE.SphereGeometry(0.0138, 18, 12), lidMat); // dark rim
-      lid.scale.set(1.08, 0.9, 0.55);
+      const lid = new THREE.Mesh(new THREE.SphereGeometry(0.0165, 18, 12), lidMat); // dark rim
+      lid.scale.set(1.03, 1.0, 0.55);
       eye.add(lid);
-      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.0128, 24, 16), eyeMat);
-      ball.scale.set(1, 0.9, 0.62);
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.0156, 24, 16), eyeMat);
+      ball.scale.set(1, 1, 0.62);
       ball.position.z = 0.002;
       // SphereGeometry puts the texture centre on +x: turn it to face forward (+z)
       ball.geometry.rotateY(-Math.PI / 2);
       eye.add(ball);
       const glint = new THREE.Mesh(new THREE.SphereGeometry(0.0022, 8, 6), new THREE.MeshBasicMaterial({ color: '#ffffff' }));
-      glint.position.set(sx * -0.003, 0.0045, 0.0105);
+      glint.position.set(sx * -0.0035, 0.005, 0.0112);
       eye.add(glint);
       this.eyes.push(eye);
     }
@@ -503,12 +523,15 @@ export class Cat {
       g.computeVertexNormals();
       return g;
     })();
-    const earIn = new THREE.MeshStandardMaterial({ color: '#f0b7a8', roughness: 0.7, side: THREE.DoubleSide });
-    const earOut = furMaterial(() => ({ stripe: 0.35, white: 0 }), nrm);
+    const earIn = new THREE.MeshStandardMaterial({ color: '#f1ddd0', roughness: 0.9, side: THREE.DoubleSide }); // pale: full of ear tufts
+    const earFn: FurFn = () => ({ stripe: 0.35, white: 0 });
+    const earOut = furMaterial(earFn, nrm);
+    this.coatMats.push([earOut, earFn]);
     earOut.side = THREE.DoubleSide;
     for (const sx of [1, -1]) {
       const ear = new THREE.Group();
-      ear.position.set(sx * 0.029, 0.038, -0.006);
+      ear.position.set(sx * 0.034, 0.042, -0.012);
+      ear.scale.set(1.0, 0.95, 1.0); // medium ears, rounded tips, tufts inside (doll-face Persian)
       ear.rotation.set(-0.12, sx * 0.25, sx * -0.38);
       head.add(ear);
       const outer = new THREE.Mesh(earGeo, earOut);
@@ -536,6 +559,26 @@ export class Cat {
     wg.setAttribute('position', new THREE.Float32BufferAttribute(wpos, 3));
     head.add(new THREE.LineSegments(wg, new THREE.LineBasicMaterial({ color: '#fffaf0', transparent: true, opacity: 0.85 })));
 
+    // long fur on the head: shells of the cranium, cheeks and muzzle, baked into head space
+    const headGeo = mergeGeometries(furry.map((m) => {
+      m.updateMatrix();
+      const g = m.geometry.clone().applyMatrix4(m.matrix);
+      g.deleteAttribute('uv'); g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.getAttribute('position').count * 2), 2));
+      return g.index ? g.toNonIndexed() : g;
+    }))!;
+    // uv for the head texture: spherical around the cranium
+    {
+      const pa = headGeo.getAttribute('position') as THREE.BufferAttribute, ua = headGeo.getAttribute('uv') as THREE.BufferAttribute;
+      for (let i = 0; i < pa.count; i++) { const x = pa.getX(i), y = pa.getY(i), z = pa.getZ(i); ua.setXY(i, ((Math.atan2(z, -x) / (Math.PI * 2)) + 1) % 1, Math.acos(Math.max(-1, Math.min(1, y / (Math.hypot(x, y, z) || 1)))) / Math.PI * -1 + 1); }
+    }
+    const headFur = furShellMaterial({ length: 0.015, comb: 0.15, density: 1100 });
+    this.furU.push(headFur.u);
+    const headShells = new THREE.Mesh(shellGeometry(headGeo, this.layers, headHair, headFn), headFur.mat);
+    headShells.renderOrder = 1;
+    head.add(headShells);
+
+    this.applyCoatUniforms();
+
     // soft contact shadow so the paws feel grounded even with shadows off
     const blobTex = (() => {
       const c = document.createElement('canvas');
@@ -555,6 +598,53 @@ export class Cat {
     this.shadowBlob.rotation.x = -Math.PI / 2;
     this.shadowBlob.position.y = 0.012;
     this.root.add(this.shadowBlob);
+  }
+
+  /** copper, green or blue eyes with a vertical pupil (a little rounder than a shorthair's) */
+  private irisTexture() {
+    const pal: Record<Coat['eye'], string[]> = {
+      copper: ['#a0521a', '#c8701f', '#e0892a', '#8a4a12', '#2a1608'],
+      green: ['#4f6a2a', '#7e9a3e', '#a9bb62', '#5b6a2c', '#101a08'],
+      blue: ['#3d6fa8', '#5d8fc8', '#8cb6e4', '#2d5585', '#0c1a2a'],
+    };
+    const [c0, c1, c2, c3, c4] = pal[coat.eye];
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const g = c.getContext('2d')!;
+    const gr = g.createRadialGradient(64, 64, 6, 64, 64, 64);
+    gr.addColorStop(0, c0); gr.addColorStop(0.35, c1); gr.addColorStop(0.75, c2); gr.addColorStop(0.95, c3); gr.addColorStop(1, c4);
+    g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 90; i++) {
+      const a = (i / 90) * Math.PI * 2;
+      g.strokeStyle = `rgba(40,20,5,${0.12 + hash(i, 3) * 0.18})`;
+      g.beginPath(); g.moveTo(64 + Math.cos(a) * 14, 64 + Math.sin(a) * 14); g.lineTo(64 + Math.cos(a) * 58, 64 + Math.sin(a) * 58); g.stroke();
+    }
+    g.fillStyle = '#0b0705';
+    g.beginPath(); g.ellipse(64, 64, 9, 34, 0, 0, Math.PI * 2); g.fill();
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }
+
+  private applyCoatUniforms() {
+    const rgb = (c: THREE.Color, a: number[]) => c.setRGB(a[0] / 255, a[1] / 255, a[2] / 255, THREE.SRGBColorSpace);
+    for (const u of this.furU) {
+      rgb(u.uTip.value, coat.tip); u.uTipAmt.value = coat.tipAmt;
+      rgb(u.uBase.value, coat.base); rgb(u.uShade.value, coat.shade); rgb(u.uLight.value, coat.light); u.uUnder.value = coat.under;
+    }
+  }
+
+  /** switch the coat (white, cream, silver chinchilla, red, black): repaints the fur, eyes and nose */
+  setCoat(id: string) {
+    coat = COATS.find((c) => c.id === id) ?? COATS[0];
+    this.coat = coat;
+    try { localStorage.setItem('city_cat_coat', coat.id); } catch { /* private mode */ }
+    const cache = new Map<FurFn, THREE.CanvasTexture>();
+    const tex = (fn: FurFn) => { let t = cache.get(fn); if (!t) { t = furTexture(fn); cache.set(fn, t); } return t; };
+    for (const [m, fn] of this.coatMats) { m.map?.dispose(); m.map = tex(fn); m.needsUpdate = true; }
+    this.eyeMat.map?.dispose(); this.eyeMat.map = this.irisTexture(); this.eyeMat.needsUpdate = true;
+    this.noseMat.color.set(coat.nose);
+    this.applyCoatUniforms();
   }
 
   /**
@@ -582,6 +672,18 @@ export class Cat {
     const dyaw = wrapPi(yaw - this.lastYaw);
     this.lastYaw = yaw;
     this.turn += ((dt > 0 ? dyaw / dt : 0) - this.turn) * Math.min(1, dt * 6);
+    // the long coat streams back when running, swings out on turns and stirs in the breeze
+    {
+      const wind = Math.sin(this.time * 1.7) * 0.05 + Math.sin(this.time * 3.1) * 0.03;
+      const back = -Math.min(1.4, this.v * 0.18);
+      const side = THREE.MathUtils.clamp(-this.turn * 0.12, -0.5, 0.5);
+      for (const u of this.furU) {
+        const sv = u.uSway.value;
+        sv.x += (side + wind - sv.x) * Math.min(1, dt * 5);
+        sv.z += (back - sv.z) * Math.min(1, dt * 4);
+        sv.y += ((act.airborne ? 0.4 : 0) - sv.y) * Math.min(1, dt * 6);
+      }
+    }
     const turn = THREE.MathUtils.clamp(this.turn, -4, 4);
 
     // ---- gait mix ----------------------------------------------------------
@@ -683,7 +785,7 @@ export class Cat {
       this.earTwitch[i] = Math.max(0, this.earTwitch[i] - dt * 5);
       const sx = i === 0 ? 1 : -1;
       const tw = Math.sin(this.earTwitch[i] * Math.PI) * 0.5;
-      this.ears[i].rotation.set(-0.12 - wGallop * 0.45 - pounceAir * 0.4, sx * (0.25 + tw - stalk * 0.15), sx * (-0.38 - tw * 0.4 - stalk * 0.25));
+      this.ears[i].rotation.set(-0.12 - wGallop * 0.45 - pounceAir * 0.4, sx * (0.25 + tw - stalk * 0.15), sx * (-0.5 - tw * 0.4 - stalk * 0.25));
     }
 
     // ---- legs (IK) ---------------------------------------------------------
