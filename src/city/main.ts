@@ -954,7 +954,9 @@ async function start() {
   applyQuality();
   // compile every shader up front (in parallel where the browser can), so the first frames don't stall
   $('loadText').textContent = 'กำลังเตรียมกราฟิก...';
-  try { await renderer.compileAsync(scene, camera); await renderer.compileAsync(uiScene, camera); } catch { /* older browsers: compile on first frame */ }
+  // one synchronous pass: never overlaps with the sky-lighting (PMREM) build when the sky photo arrives
+  await new Promise((r) => setTimeout(r, 20));
+  try { renderer.compile(scene, camera); renderer.compile(uiScene, camera); } catch { /* compile on first frame instead */ }
   mark('compile');
   loading.style.display = 'none';
   if (DEBUG) console.log('city ready', city.counts, Math.round(performance.now() - t0) + 'ms');
