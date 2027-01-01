@@ -16,6 +16,7 @@ import {
 } from '../src/types/boardGame';
 import { TIME_CONTROLS } from '../src/types/chess';
 import { handleCity } from './city';
+import { handlePolyHaven } from './assets';
 
 export interface Env {
   ASSETS: Fetcher;
@@ -24,6 +25,8 @@ export interface Env {
   GEMINI_API_KEY?: string;
   /** Local testing only: point /api/city at a mock Overpass server. */
   OVERPASS_URL?: string;
+  /** Local testing only: mirror Poly Haven files from a mock server. */
+  PH_URL?: string;
 }
 
 const MAX_ROOMS = 500;
@@ -804,6 +807,9 @@ export default {
     if (pathname === '/api/city') {
       if (request.method !== 'GET') return Response.json({ error: 'method_not_allowed' }, { status: 405 });
       return handleCity(request, ctx, env.OVERPASS_URL);
+    }
+    if (pathname.startsWith('/api/ph/')) {
+      return handlePolyHaven(request, ctx, env.PH_URL);
     }
     if (pathname === '/api/ai-coach') {
       if (request.method !== 'POST') return Response.json({ error: 'method_not_allowed' }, { status: 405 });
