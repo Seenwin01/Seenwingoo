@@ -18,7 +18,7 @@ import type { CityData, CollisionGrid } from './cityGeometry';
  */
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
-type Kind = 'songthaew' | 'tuktuk' | 'scooter' | 'car';
+export type Kind = 'songthaew' | 'tuktuk' | 'scooter' | 'car';
 
 // shared materials
 const mats = (() => {
