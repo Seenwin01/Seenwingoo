@@ -160,7 +160,7 @@ function setupComposer() {
   // economy detail on a computer still gets bloom and the film grade (one merged pass: cheap);
   // phones in economy render straight to the screen
   if (quality !== 'high' && isTouch) return;
-  composer = makePost(renderer, scene, uiScene, camera, { ao: quality === 'high', smaa: !isTouch });
+  composer = makePost(renderer, scene, uiScene, camera, { ao: quality === 'high', smaa: quality === 'high' && !isTouch });
 }
 
 // particles (three.quarks): steam, rain splashes, confetti, drum dust, coin sparkle
