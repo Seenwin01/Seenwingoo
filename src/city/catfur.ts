@@ -85,13 +85,14 @@ export function furShellMaterial(opts: { length: number; comb: number; density: 
 attribute float aLayer; attribute float aLen; attribute vec2 aCoat;
 uniform float uFurLen; uniform float uGravity; uniform float uComb; uniform vec3 uSway;
 uniform vec3 uBoneSway[${MAX_SWAY_BONES}]; uniform vec3 uWind; uniform float uTime;
-varying vec3 vRest; varying float vLayer; varying vec2 vCoat;`)
+varying vec3 vRest; varying float vLayer; varying vec2 vCoat; varying vec3 vTan; varying vec3 vTanO;`)
       .replace('#include <skinning_vertex>', `#include <skinning_vertex>
 vRest = position; vLayer = aLayer; vCoat = aCoat;
 float fl = uFurLen * aLen;
 vec3 hn = normalize(objectNormal);
 // forces bending this hair: gravity, the groomed direction, inertia + air drag from the body's motion
-vec3 bend = vec3(0.0, -uGravity, -uComb) + uSway;
+// hair has weight: the longer it is, the more it hangs
+vec3 bend = vec3(0.0, -uGravity * (0.55 + 0.45 * aLen), -uComb) + uSway;
 #ifdef USE_SKINNING
   bend += uBoneSway[int(skinIndex.x)] * skinWeight.x + uBoneSway[int(skinIndex.y)] * skinWeight.y
         + uBoneSway[int(skinIndex.z)] * skinWeight.z + uBoneSway[int(skinIndex.w)] * skinWeight.w;
@@ -99,36 +100,73 @@ vec3 bend = vec3(0.0, -uGravity, -uComb) + uSway;
 // wind: gusts with ripples travelling across the coat (longer hair catches more of it)
 float ph = dot(position, vec3(55.0, 31.0, 73.0));
 float ripple = sin(uTime * 4.3 + ph) * 0.6 + sin(uTime * 7.1 - ph * 1.7) * 0.4;
-bend += uWind * (0.65 + 0.45 * ripple) * (0.5 + 0.5 * aLen);
+bend += uWind * (0.75 + 0.3 * ripple) * (0.5 + 0.5 * aLen);
 // a hair of fixed length: it leaves the skin along the normal and curves more towards the tip
-vec3 hdir = hn + bend * aLayer * 1.15;
+vec3 hdir = hn + bend * aLayer * 2.6; // weighted hair leaves the skin, then lies down along the body
 float into = dot(hdir, hn);
-if (into < 0.2) hdir += hn * (0.2 - into); // never folds into the body
-transformed += normalize(hdir) * fl * aLayer;`);
+if (into < 0.12) hdir += hn * (0.12 - into); // never folds into the body
+transformed += normalize(hdir) * fl * aLayer;
+// direction the hair lies along the skin (for the silky highlight)
+vec3 tg = bend - hn * dot(bend, hn);
+if (dot(tg, tg) < 1e-6) tg = vec3(0.0, 0.0, -1.0) + hn * hn.z;
+vTanO = normalize(tg);
+vTan = normalize((modelViewMatrix * vec4(tg, 0.0)).xyz);`);
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
 uniform vec3 uTip; uniform float uTipAmt; uniform float uDensity;
 uniform vec3 uBase; uniform vec3 uShade; uniform vec3 uLight; uniform float uUnder;
-varying vec3 vRest; varying float vLayer; varying vec2 vCoat;
+varying vec3 vRest; varying float vLayer; varying vec2 vCoat; varying vec3 vTan; varying vec3 vTanO;
 float furHash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }`)
       .replace('#include <map_fragment>', `#include <map_fragment>
+float lockEdge = 0.0;
 {
-  // one hair per cell; hairs come in soft locks (clump) of different lengths
-  vec3 cell = floor(vRest * uDensity);
-  float strand = furHash(cell);
-  // each hair is a round fibre near a random spot in its cell, thinner towards the tip
-  vec3 jit = vec3(furHash(cell + 3.1), furHash(cell + 7.7), furHash(cell + 11.3)) - 0.5;
-  float fib = length(fract(vRest * uDensity) - 0.5 - jit * 0.35);
-  if (vLayer > 0.02 && fib > 0.62 * (1.0 - vLayer * 0.55)) discard;
-  float clump = furHash(floor(vRest * uDensity * 0.16) + 17.0);
-  float reach = mix(strand, 1.0, 0.25) * (0.55 + 0.45 * clump);
-  if (reach < vLayer * 0.95 + 0.03) discard;
-  // coat colour: base → darker shade → white underside, with a little variation hair to hair
-  diffuseColor.rgb = mix(mix(uBase, uShade, vCoat.x), uLight, min(1.0, vCoat.y * uUnder)) * (0.9 + 0.2 * strand);
-  // darker near the skin (self-shadowing), lighter or tipped at the ends
-  diffuseColor.rgb *= mix(0.74 + 0.12 * min(1.0, vCoat.y * uUnder), 1.05, vLayer); // pale fur shows less root shadow
+  // hair grows in locks: many fine hairs that gather into a point at the tip, all lying the same way
+  // cells are stretched along the hair, so each hair (and lock) is a long streak that runs from shell to shell
+  vec3 to = normalize(vTanO);
+  vec3 ra = vRest - to * dot(vRest, to) * 0.6;   // locks ~2.5x longer than wide
+  vec3 rf = vRest - to * dot(vRest, to) * 0.88;  // hairs ~8x longer than wide
+  vec3 q = ra * uDensity * 0.17;
+  vec3 lc = floor(q);
+  float lockR = furHash(lc + 17.0);
+  vec3 lj = vec3(furHash(lc + 5.3), furHash(lc + 9.1), furHash(lc + 13.7)) - 0.5;
+  float ld = length(fract(q) - 0.5 - lj * 0.3);
+  float lockRad = 0.95 - 0.78 * pow(vLayer, 1.8); // the lock tapers towards its tip
+  if (vLayer > 0.02 && ld > lockRad) discard;
+  lockEdge = smoothstep(0.35, 1.0, ld / max(lockRad, 0.05));
+  // fine hairs inside the lock, only where a hair is bigger than a pixel (no sparkle at a distance)
+  vec3 f = rf * uDensity;
+  vec3 fc = floor(f);
+  vec3 fj = vec3(furHash(fc + 3.1), furHash(fc + 7.7), furHash(fc + 11.3)) - 0.5;
+  float fib = length(fract(f) - 0.5 - fj * 0.35);
+  float fibreOn = 1.0 - smoothstep(0.35, 0.9, length(fwidth(f)));
+  if (vLayer > 0.02 && fib > mix(1.0, 0.62 * (1.0 - vLayer * 0.45), fibreOn)) discard;
+  // each lock has one length, so the coat ends in a tidy edge
+  if (0.72 + 0.28 * lockR < vLayer * 0.97) discard;
+  float strand = furHash(fc);
+  // coat colour: base → darker shade → white underside; small, smooth variation lock to lock
+  diffuseColor.rgb = mix(mix(uBase, uShade, vCoat.x), uLight, min(1.0, vCoat.y * uUnder)) * (0.95 + 0.1 * lockR) * (0.985 + 0.03 * strand);
+  // shadow between the locks and near the skin; lighter or tipped at the ends
+  diffuseColor.rgb *= mix(1.0, 0.88, lockEdge * (1.0 - vLayer * 0.5));
+  diffuseColor.rgb *= mix(0.76 + 0.12 * min(1.0, vCoat.y * uUnder), 1.04, vLayer);
   diffuseColor.rgb = mix(diffuseColor.rgb, uTip, smoothstep(0.5, 1.0, vLayer) * uTipAmt);
-}`);
+}`)
+      .replace('#include <opaque_fragment>', `
+#if NUM_DIR_LIGHTS > 0
+{
+  // silky sheen along the combed hair (Kajiya-Kay): a white band and a softer coloured one below it
+  vec3 T = normalize(vTan);
+  vec3 V = normalize(vViewPosition);
+  vec3 Ld = directionalLights[0].direction;
+  vec3 H = normalize(Ld + V);
+  float t1 = dot(normalize(T - normal * 0.12), H);
+  float t2 = dot(normalize(T + normal * 0.2), H);
+  float s1 = pow(max(0.0, 1.0 - t1 * t1), 60.0);
+  float s2 = pow(max(0.0, 1.0 - t2 * t2), 12.0);
+  float ndl = clamp(dot(normal, Ld) * 0.6 + 0.4, 0.0, 1.0);
+  outgoingLight += directionalLights[0].color * ndl * (s1 * 0.09 + s2 * 0.07 * diffuseColor.rgb) * (0.3 + 0.7 * vLayer) * (1.0 - 0.6 * lockEdge);
+}
+#endif
+#include <opaque_fragment>`);
   };
   mat.customProgramCacheKey = () => 'catfur';
   return { mat, u };

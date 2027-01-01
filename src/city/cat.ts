@@ -611,7 +611,7 @@ export class Cat {
     const gust = this.windK * (0.55 + 0.3 * Math.sin(t * 0.43) * Math.sin(t * 0.19 + 1.3) + 0.25 * Math.max(0, Math.sin(t * 1.7 + Math.sin(t * 0.6))));
     const wind = this.windDir.clone().multiplyScalar(gust * 3.2); // m/s
     const bones = this.skeleton.bones;
-    const K = 66, C = 2 * 0.3 * Math.sqrt(K);
+    const K = 42, C = 2 * 0.42 * Math.sqrt(K); // heavy hair: slower, calmer swing
     const steps = Math.max(1, Math.ceil(dt / 0.008)), h = dt / steps;
     const p = new THREE.Vector3(), v = new THREE.Vector3(), a = new THREE.Vector3(), f = new THREE.Vector3();
     for (let i = 0; i < bones.length && i < this.bodyFurU.uBoneSway.value.length; i++) {
