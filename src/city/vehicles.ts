@@ -86,7 +86,7 @@ function glow(model: Model, at: THREE.Vector3) {
   model.lights.push(m);
 }
 
-export function buildModel(kind: Kind, seed: number): Model {
+export function buildModel(kind: Kind, seed: number, rider = true): Model {
   const group = new THREE.Group();
   const tailMat = mats.tail.clone();
   const indMat = () => new THREE.MeshStandardMaterial({ color: '#c98a1a', emissive: '#ffa21a', emissiveIntensity: 0, roughness: 0.3 });
@@ -144,6 +144,7 @@ export function buildModel(kind: Kind, seed: number): Model {
     heads.push(box(0.16, 0.1, 0.05, V(0, 0.98, 0.66)));
     tails.push(box(0.12, 0.06, 0.04, V(0, 0.68, -0.64)));
     // rider: helmet, torso, arms to the handlebar, legs on the floorboard
+    if (rider) {
     const shirt = ['#f2f2ee', '#2a3d66', '#1d1f24', '#3d7a52', '#b3302b', '#e58a2a'][Math.floor(r(4) * 6)];
     const skin = ['#d9a882', '#c99770', '#e6bf9c'][Math.floor(r(5) * 3)];
     trim.push(coloured(pane(0.36, 0.55, 0.24, 0.1, 0.15, V(0, 1.22, -0.2)), shirt));
@@ -153,6 +154,7 @@ export function buildModel(kind: Kind, seed: number): Model {
       trim.push(coloured(new THREE.CylinderGeometry(0.045, 0.04, 0.55, 8).rotateX(-1.0).translate(s * 0.2, 1.22, 0.22), shirt));
       trim.push(coloured(new THREE.CylinderGeometry(0.06, 0.05, 0.5, 8).rotateX(1.35).translate(s * 0.15, 0.84, 0.0), '#2a3040'));
       trim.push(coloured(new THREE.CylinderGeometry(0.05, 0.045, 0.45, 8).translate(s * 0.15, 0.55, 0.22), skin));
+    }
     }
     addWheel(group, model, 0, 0.62, 0.24, 0.1, true);
     addWheel(group, model, 0, -0.62, 0.24, 0.1, false);

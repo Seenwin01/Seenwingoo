@@ -443,12 +443,25 @@ export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoS
         a0 = Math.min(a0, a); a1 = Math.max(a1, a); b0 = Math.min(b0, b); b1 = Math.max(b1, b);
       }
       const L = a1 - a0, W = b1 - b0;
-      if (area / (L * W) > 0.72 && Math.min(L, W) > 5) {
+      // L- or T-shaped outlines too: shrink the rectangle until its corners and edge midpoints sit inside the real outline
+      let fit = 0;
+      if (area / (L * W) > 0.5 && Math.min(L, W) > 5) {
+        const ac0 = (a0 + a1) / 2, bc0 = (b0 + b1) / 2;
+        for (let f = 1; f >= 0.55 && !fit; f -= 0.05) {
+          let inside = true;
+          for (const [ka, kb] of [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, -1], [0, 1], [-1, 0], [1, 0]]) {
+            const a = ac0 + ka * (L / 2) * f * 0.97, bb = bc0 + kb * (W / 2) * f * 0.97;
+            if (!pointInRing(a * bdx - bb * bdz, a * bdz + bb * bdx, ring)) { inside = false; break; }
+          }
+          if (inside) fit = f;
+        }
+      }
+      if (fit && Math.min(L, W) * fit > 5) {
         const ac = (a0 + a1) / 2, bc = (b0 + b1) / 2;
         const cx = ac * bdx - bc * bdz, cz = ac * bdz + bc * bdx;
         // length axis = the longer side
         const along = L >= W;
-        temples.push({ cx, cz, dx: along ? bdx : -bdz, dz: along ? bdz : bdx, L: Math.max(L, W), W: Math.min(L, W), idx });
+        temples.push({ cx, cz, dx: along ? bdx : -bdz, dz: along ? bdz : bdx, L: Math.max(L, W) * fit, W: Math.min(L, W) * fit, idx });
         let mnx = Infinity, mnz = Infinity, mxx = -Infinity, mxz = -Infinity;
         for (let i = 0; i < n; i++) { mnx = Math.min(mnx, ring[i * 2]); mxx = Math.max(mxx, ring[i * 2]); mnz = Math.min(mnz, ring[i * 2 + 1]); mxz = Math.max(mxz, ring[i * 2 + 1]); }
         footprints.push({ ring, minX: mnx, minZ: mnz, maxX: mxx, maxZ: mxz, h: 9 });

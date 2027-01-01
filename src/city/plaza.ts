@@ -27,7 +27,7 @@ export interface Town {
   setNight(k: number): void;
   lampPositions: THREE.Vector3[];
   /** ground-floor shop bays: centre on the pavement in front + outward normal (for window-shopping) */
-  shopFronts: Array<{ x: number; z: number; nx: number; nz: number }>;
+  shopFronts: Array<{ x: number; z: number; nx: number; nz: number; w?: number; tile?: number }>;
   /** the gate opening on the wall's centre line, and the plaza's direction away from it */
   gate: { x: number; z: number; nx: number; nz: number } | null;
   inPlaza(x: number, z: number): boolean;
@@ -356,7 +356,7 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
         wallQuad(facadeMb, p0, p1, nrm, 0.06, Math.min(2.75, f.h - 0.3), 0.03, tileUV(gTile));
         if (gTile !== 0 || rnd(seed + b * 29) < 0.5) {
           const mid = p0.clone().lerp(p1, 0.5).addScaledVector(nrm, 1.3);
-          shopFronts.push({ x: mid.x, z: mid.z, nx: nrm.x, nz: nrm.z });
+          shopFronts.push({ x: mid.x, z: mid.z, nx: nrm.x, nz: nrm.z, w: s1 - s0, tile: gTile });
         }
         // canvas awning on ~60 % of bays + shop sign above it
         if (rnd(seed + b * 5) < 0.6 && f.h > 3.2) {

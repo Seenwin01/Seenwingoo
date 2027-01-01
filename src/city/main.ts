@@ -15,6 +15,7 @@ import { Dogs } from './dogs';
 import { buildTemples } from './temples';
 import { Signals } from './signals';
 import { Clouds } from './clouds';
+import { buildProps } from './props';
 import { KINDS as STALL_KINDS } from './market';
 const STALL_LABEL: Record<string, string> = Object.fromEntries(Object.entries(STALL_KINDS).map(([k, v]) => [k, v.label]));
 import { DustParticles, makeColorGradePass, setupSky } from './realism';
@@ -392,13 +393,14 @@ let market: Market | null = null;
 let dogs: Dogs | null = null;
 let signals: Signals | null = null;
 let templeHit: (x: number, z: number, r: number) => boolean = () => false;
+let props: ReturnType<typeof buildProps> | null = null;
 /** walking-surface height: pavements, roads, the plaza */
 let groundAt: (x: number, z: number) => number = () => 0;
 let groundY = 0;
 let setPuddles: (k: number) => void = () => {};
 let marketUi: MarketUI | null = null;
 /** solid for the cat: buildings, walls, trees, poles, water — and people */
-const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r));
+const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r) || !!props?.hit(x, z, r));
 const cat = new Cat();
 scene.add(cat.root);
 let city: BuiltCity | null = null;
@@ -690,6 +692,7 @@ function tick() {
     sound.setCrowd(Math.max(0, 1 - md / 60) * (1 - atmos.rainAmt * 0.6));
   }
   signals?.update(dt);
+  props?.setNight(atmos.night);
   if (traffic) {
     traffic.update(dt, cat.root.position, crowd ? crowd.positions() : []);
     traffic.setNight(atmos.night);
@@ -890,6 +893,11 @@ async function start() {
   dogs.onBark = (dist, x, z) => sound.bark(dist, panOf(x, z));
   scene.add(dogs.group);
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityDogs = () => dogs?.stats();
+  // parked motorbikes, a street-food corner, bins, potted plants, night shutters
+  props = buildProps(town, grid, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high',
+    (x, z) => !!market?.hit(x, z, 1.2) || !!dogs?.hit(x, z, 1.2) || kiosks.some((k) => Math.hypot(k.pos.x - x, k.pos.z - z) < 4) || Math.hypot(spawn.x - x, spawn.y - z) < 5 || !!town?.inPlaza(x, z), streets.ground);
+  scene.add(props.group);
+  if (DEBUG) (window as unknown as Record<string, unknown>).__cityProps = props.stats;
   mark('crowd');
   scene.add(crowd.group);
   if (DEBUG) { (window as unknown as Record<string, unknown>).__cityCrowd = () => crowd?.stats(); (window as unknown as Record<string, unknown>).__cityCrowdObj = crowd; }
@@ -922,7 +930,7 @@ async function start() {
   if (city.waterHigh) city.waterHigh.userData.noTile = true;
   mark('traffic');
   const noTile = DEBUG && new URLSearchParams(location.search).has('notile');
-  const tiled = noTile ? [] : [tileStatic(city.group), tileStatic(town.group), tileStatic(streets.group), tileStatic(temples.group), market ? tileStatic(market.group) : { split: 0, tiles: 0 }];
+  const tiled = noTile ? [] : [tileStatic(city.group), tileStatic(town.group), tileStatic(streets.group), tileStatic(temples.group), props ? tileStatic(props.group) : { split: 0, tiles: 0 }, market ? tileStatic(market.group) : { split: 0, tiles: 0 }];
   if (DEBUG) {
     const w = window as unknown as Record<string, unknown>;
     w.__cityTiles = tiled;
