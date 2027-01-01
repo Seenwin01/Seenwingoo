@@ -792,6 +792,7 @@ function tick() {
   clouds.update(dt, camera, sunDir, atmos.night, atmos.time === 'sunset', atmos.rainAmt);
   composer?.setNight(atmos.night);
   fx.update(dt, cat.root.position, atmos.rainAmt);
+  cat.setLight(atmos.night); // pupils narrow in daylight, open wide (with eyeshine) at night
   // sun & shadow box follow the player
   sun.position.set(p.x + sunDir.x * 200, sunDir.y * 200, p.z + sunDir.z * 200);
   sun.target.position.set(p.x, 0, p.z);

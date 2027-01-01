@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { buildEyes, type Eyes } from './cateyes';
 import { bodyHair, COATS, furShellMaterial, headHair, legHair, shellGeometry, tailHair, type Coat, type FurUniforms } from './catfur';
 
 /*
@@ -282,7 +283,7 @@ export class Cat {
   /** coat-coloured materials and the pattern that paints them (rebuilt when the coat changes) */
   private coatMats: Array<[THREE.MeshPhysicalMaterial, FurFn]> = [];
   private furU: FurUniforms[] = [];
-  private eyeMat!: THREE.MeshPhysicalMaterial;
+  private eyesRig!: Eyes;
   private noseMat!: THREE.MeshStandardMaterial;
   coat: Coat;
 
@@ -361,7 +362,8 @@ export class Cat {
       const du = Math.abs(((u - 0.25 + 1.5) % 1) - 0.5);
       // faint darker lines on the forehead, golden crown, white muzzle, chin and lower cheeks
       const lines = smooth(0.72, 0.92, Math.sin(du * 38 * Math.PI) * 0.5 + 0.5) * smooth(0.6, 0.72, v) * smooth(0.16, 0.06, du) * 0.45;
-      return { stripe: smooth(0.7, 0.95, v) * 0.3 + lines, white: Math.min(1, smooth(0.54, 0.4, v) + smooth(0.5, 0.42, v) * smooth(0.3, 0.2, du) * 0.3) };
+      const tear = smooth(0.012, 0.0, Math.abs(du - (0.035 + (0.52 - v) * 0.15))) * smooth(0.36, 0.44, v) * smooth(0.55, 0.5, v) * 0.6;
+      return { stripe: smooth(0.7, 0.95, v) * 0.3 + lines + tear, white: Math.min(1, smooth(0.54, 0.4, v) + smooth(0.5, 0.42, v) * smooth(0.3, 0.2, du) * 0.3) };
     };
     const bodyMat = furMaterial(bodyFn, nrm), legMat = furMaterial(legFn, nrm), tailMat = furMaterial(tailFn, nrm), headMat = furMaterial(headFn, nrm);
     this.coatMats.push([bodyMat, bodyFn], [legMat, legFn], [tailMat, tailFn], [headMat, headFn]);
@@ -462,59 +464,37 @@ export class Cat {
     furry.push(mk(new THREE.SphereGeometry(0.0125, 14, 10), whiteMat, V(0.0095, -0.02, 0.043), V(1, 0.8, 0.6)));
     furry.push(mk(new THREE.SphereGeometry(0.0125, 14, 10), whiteMat, V(-0.0095, -0.02, 0.043), V(1, 0.8, 0.6)));
     furry.push(mk(new THREE.SphereGeometry(0.011, 12, 8), whiteMat, V(0, -0.031, 0.034), V(1, 0.6, 0.8)));
+    // the short nose bridge the leather sits on (Persian: short and broad)
+    furry.push(mk(new THREE.SphereGeometry(0.0115, 16, 12), headMat, V(0, -0.003, 0.034), V(1.05, 0.95, 0.9)));
     // nose: short and set high, right between the eyes (the Persian "break")
-    this.noseMat = new THREE.MeshStandardMaterial({ color: coat.nose, roughness: 0.45 });
-    mk(new THREE.SphereGeometry(0.0058, 12, 8), this.noseMat, V(0, -0.003, 0.05), V(1.35, 0.8, 0.6));
-    const mouthMat = new THREE.MeshStandardMaterial({ color: '#5a3a36', roughness: 0.6 });
-    mk(new THREE.BoxGeometry(0.0011, 0.006, 0.002), mouthMat, V(0, -0.012, 0.0505));
-    // eyes: amber iris with a vertical slit pupil, glossy cornea; scaled flat to blink
-    const irisTex = this.irisTexture();
-    const irisTexOld = (() => {
-      const c = document.createElement('canvas');
-      c.width = c.height = 128;
-      const g = c.getContext('2d')!;
-      const gr = g.createRadialGradient(64, 64, 6, 64, 64, 64);
-      gr.addColorStop(0, '#8a8a22');
-      gr.addColorStop(0.35, '#b8a12c');
-      gr.addColorStop(0.75, '#d99a2b');
-      gr.addColorStop(0.95, '#6b4712');
-      gr.addColorStop(1, '#2a1a08');
-      g.fillStyle = gr;
-      g.fillRect(0, 0, 128, 128);
-      for (let i = 0; i < 90; i++) { // iris fibres
-        const a = (i / 90) * Math.PI * 2;
-        g.strokeStyle = `rgba(80,50,10,${0.15 + hash(i, 3) * 0.2})`;
-        g.beginPath(); g.moveTo(64 + Math.cos(a) * 14, 64 + Math.sin(a) * 14); g.lineTo(64 + Math.cos(a) * 58, 64 + Math.sin(a) * 58); g.stroke();
+    // nose leather: a rounded inverted triangle with two comma-shaped nostrils
+    this.noseMat = new THREE.MeshStandardMaterial({ color: coat.nose, roughness: 0.55 });
+    {
+      const sh = new THREE.Shape();
+      sh.moveTo(-0.0062, 0.0032); sh.quadraticCurveTo(0, 0.0046, 0.0062, 0.0032);
+      sh.quadraticCurveTo(0.0068, 0.0018, 0.0046, -0.0004); sh.quadraticCurveTo(0.0016, -0.0034, 0, -0.0046);
+      sh.quadraticCurveTo(-0.0016, -0.0034, -0.0046, -0.0004); sh.quadraticCurveTo(-0.0068, 0.0018, -0.0062, 0.0032);
+      const ng = new THREE.ExtrudeGeometry(sh, { depth: 0.0006, bevelEnabled: true, bevelThickness: 0.0011, bevelSize: 0.0008, bevelSegments: 4, curveSegments: 10 });
+      const nose = mk(ng, this.noseMat, V(0, -0.0015, 0.0433), V(0.88, 0.88, 0.88));
+      nose.rotation.x = -0.5; // tipped to face forward and a little down
+      const nostril = new THREE.MeshStandardMaterial({ color: '#2a1614', roughness: 0.8 });
+      for (const sx of [1, -1]) {
+        const n = new THREE.Mesh(new THREE.SphereGeometry(0.0013, 8, 6), nostril);
+        n.position.set(sx * 0.0026, -0.0006, 0.0032);
+        n.scale.set(1.2, 0.6, 0.5); n.rotation.z = sx * 0.6;
+        nose.add(n);
       }
-      g.fillStyle = '#0b0705';
-      g.beginPath(); g.ellipse(64, 64, 6, 38, 0, 0, Math.PI * 2); g.fill();
-      const t = new THREE.CanvasTexture(c);
-      t.colorSpace = THREE.SRGBColorSpace;
-      return t;
-    })();
-    void irisTexOld;
-    const eyeMat = new THREE.MeshPhysicalMaterial({ map: irisTex, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.03 });
-    this.eyeMat = eyeMat;
-    const lidMat = new THREE.MeshStandardMaterial({ color: '#2b1a12', roughness: 0.7 });
-    for (const sx of [1, -1]) {
-      const eye = new THREE.Group();
-      eye.position.set(sx * 0.0215, 0.009, 0.042);
-      eye.rotation.set(0, sx * 0.2, 0); // big, round, facing forward (Persian)
-      head.add(eye);
-      const lid = new THREE.Mesh(new THREE.SphereGeometry(0.0165, 18, 12), lidMat); // dark rim
-      lid.scale.set(1.03, 1.0, 0.55);
-      eye.add(lid);
-      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.0156, 24, 16), eyeMat);
-      ball.scale.set(1, 1, 0.62);
-      ball.position.z = 0.002;
-      // SphereGeometry puts the texture centre on +x: turn it to face forward (+z)
-      ball.geometry.rotateY(-Math.PI / 2);
-      eye.add(ball);
-      const glint = new THREE.Mesh(new THREE.SphereGeometry(0.0022, 8, 6), new THREE.MeshBasicMaterial({ color: '#ffffff' }));
-      glint.position.set(sx * -0.0035, 0.005, 0.0112);
-      eye.add(glint);
-      this.eyes.push(eye);
     }
+    // philtrum and the "Y" of the mouth between the whisker pads
+    {
+      const mouthMat = new THREE.MeshStandardMaterial({ color: '#6a4a44', roughness: 0.7 });
+      const line = (pts: THREE.Vector3[]) => mk(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 12, 0.0003, 4), mouthMat, V(0, 0, 0));
+      line([V(0, -0.0068, 0.0492), V(0, -0.0105, 0.0488), V(0, -0.0135, 0.0482)]);
+      for (const sx of [1, -1]) line([V(0, -0.0135, 0.0482), V(sx * 0.004, -0.0162, 0.0472), V(sx * 0.0085, -0.0158, 0.0455)]);
+    }
+    // eyes: real-size eyeballs set into the face, painted iris, pupil that follows the light, clear cornea, lids
+    this.eyesRig = buildEyes(head, coat.eye, { r: 0.0112, x: 0.0196, y: 0.008, z: 0.029, yaw: 0.22 });
+    this.eyes = this.eyesRig.rigs.map((e) => e.group);
     // ears: curved triangular shells with pink insides and ear tufts
     const earGeo = (() => {
       const g = new THREE.ConeGeometry(0.023, 0.04, 14, 3, true, -Math.PI * 0.6, Math.PI * 1.2);
@@ -572,6 +552,7 @@ export class Cat {
       for (let i = 0; i < pa.count; i++) { const x = pa.getX(i), y = pa.getY(i), z = pa.getZ(i); ua.setXY(i, ((Math.atan2(z, -x) / (Math.PI * 2)) + 1) % 1, Math.acos(Math.max(-1, Math.min(1, y / (Math.hypot(x, y, z) || 1)))) / Math.PI * -1 + 1); }
     }
     const headFur = furShellMaterial({ length: 0.015, comb: 0.15, density: 1100 });
+    headFur.u.uGravity.value = 0.12; // face hair doesn't hang over the eyes
     this.furU.push(headFur.u);
     const headShells = new THREE.Mesh(shellGeometry(headGeo, this.layers, headHair, headFn), headFur.mat);
     headShells.renderOrder = 1;
@@ -600,31 +581,8 @@ export class Cat {
     this.root.add(this.shadowBlob);
   }
 
-  /** copper, green or blue eyes with a vertical pupil (a little rounder than a shorthair's) */
-  private irisTexture() {
-    const pal: Record<Coat['eye'], string[]> = {
-      copper: ['#a0521a', '#c8701f', '#e0892a', '#8a4a12', '#2a1608'],
-      green: ['#4f6a2a', '#7e9a3e', '#a9bb62', '#5b6a2c', '#101a08'],
-      blue: ['#3d6fa8', '#5d8fc8', '#8cb6e4', '#2d5585', '#0c1a2a'],
-    };
-    const [c0, c1, c2, c3, c4] = pal[coat.eye];
-    const c = document.createElement('canvas');
-    c.width = c.height = 128;
-    const g = c.getContext('2d')!;
-    const gr = g.createRadialGradient(64, 64, 6, 64, 64, 64);
-    gr.addColorStop(0, c0); gr.addColorStop(0.35, c1); gr.addColorStop(0.75, c2); gr.addColorStop(0.95, c3); gr.addColorStop(1, c4);
-    g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
-    for (let i = 0; i < 90; i++) {
-      const a = (i / 90) * Math.PI * 2;
-      g.strokeStyle = `rgba(40,20,5,${0.12 + hash(i, 3) * 0.18})`;
-      g.beginPath(); g.moveTo(64 + Math.cos(a) * 14, 64 + Math.sin(a) * 14); g.lineTo(64 + Math.cos(a) * 58, 64 + Math.sin(a) * 58); g.stroke();
-    }
-    g.fillStyle = '#0b0705';
-    g.beginPath(); g.ellipse(64, 64, 9, 34, 0, 0, Math.PI * 2); g.fill();
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  }
+  /** pupils follow the light: 0 = bright day … 1 = dark night */
+  setLight(dark: number) { this.eyesRig.setLight(dark); }
 
   private applyCoatUniforms() {
     const rgb = (c: THREE.Color, a: number[]) => c.setRGB(a[0] / 255, a[1] / 255, a[2] / 255, THREE.SRGBColorSpace);
@@ -632,6 +590,9 @@ export class Cat {
       rgb(u.uTip.value, coat.tip); u.uTipAmt.value = coat.tipAmt;
       rgb(u.uBase.value, coat.base); rgb(u.uShade.value, coat.shade); rgb(u.uLight.value, coat.light); u.uUnder.value = coat.under;
     }
+    // lids: the fur round the eyes (between the golden crown and the white cheeks)
+    const lid = new THREE.Color(); rgb(lid, coat.base.map((v, i) => (v + coat.light[i]) / 2));
+    this.eyesRig?.setLidColour(lid);
   }
 
   /** switch the coat (white, cream, silver chinchilla, red, black): repaints the fur, eyes and nose */
@@ -642,7 +603,7 @@ export class Cat {
     const cache = new Map<FurFn, THREE.CanvasTexture>();
     const tex = (fn: FurFn) => { let t = cache.get(fn); if (!t) { t = furTexture(fn); cache.set(fn, t); } return t; };
     for (const [m, fn] of this.coatMats) { m.map?.dispose(); m.map = tex(fn); m.needsUpdate = true; }
-    this.eyeMat.map?.dispose(); this.eyeMat.map = this.irisTexture(); this.eyeMat.needsUpdate = true;
+    this.eyesRig.setColour(coat.eye);
     this.noseMat.color.set(coat.nose);
     this.applyCoatUniforms();
   }
@@ -717,7 +678,7 @@ export class Cat {
     }
     this.blink = Math.max(0, this.blink - dt * 7);
     const lidScale = 1 - Math.sin(Math.min(1, this.blink) * Math.PI) * 0.92;
-    for (const e of this.eyes) e.scale.y = lidScale;
+    for (const e of this.eyesRig.rigs) e.setBlink(1 - lidScale);
 
     // ---- body pose ---------------------------------------------------------
     const ph = this.phase * Math.PI * 2;

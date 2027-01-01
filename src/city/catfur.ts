@@ -22,7 +22,7 @@ export interface Coat {
 }
 
 export const COATS: Coat[] = [
-  { id: 'golden', name: 'ชินชิลล่าทอง', base: [216, 174, 120], shade: [178, 130, 78], light: [248, 240, 226], tip: [170, 122, 70], tipAmt: 0.18, under: 1, eye: 'green', nose: '#c0625a' },
+  { id: 'golden', name: 'ชินชิลล่าทอง', base: [216, 174, 120], shade: [178, 130, 78], light: [248, 240, 226], tip: [170, 122, 70], tipAmt: 0.18, under: 1, eye: 'green', nose: '#b0605a' },
   { under: 0.5, id: 'white', name: 'ขาว', base: [242, 238, 230], shade: [214, 204, 192], light: [252, 250, 246], tip: [255, 255, 255], tipAmt: 0.25, eye: 'copper', nose: '#eaa4a6' },
   { under: 0.5, id: 'cream', name: 'ครีม', base: [238, 210, 164], shade: [214, 178, 126], light: [248, 232, 204], tip: [250, 236, 210], tipAmt: 0.3, eye: 'copper', nose: '#e39a8c' },
   { under: 0.5, id: 'chinchilla', name: 'ชินชิลล่าเงิน', base: [236, 236, 234], shade: [206, 206, 208], light: [250, 250, 250], tip: [92, 92, 100], tipAmt: 0.55, eye: 'green', nose: '#d9828a' },
@@ -93,6 +93,10 @@ float furHash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p,
   // one hair per cell; hairs come in soft locks (clump) of different lengths
   vec3 cell = floor(vRest * uDensity);
   float strand = furHash(cell);
+  // each hair is a round fibre near a random spot in its cell, thinner towards the tip
+  vec3 jit = vec3(furHash(cell + 3.1), furHash(cell + 7.7), furHash(cell + 11.3)) - 0.5;
+  float fib = length(fract(vRest * uDensity) - 0.5 - jit * 0.35);
+  if (vLayer > 0.02 && fib > 0.62 * (1.0 - vLayer * 0.55)) discard;
   float clump = furHash(floor(vRest * uDensity * 0.16) + 17.0);
   float reach = mix(strand, 1.0, 0.25) * (0.55 + 0.45 * clump);
   if (reach < vLayer * 0.95 + 0.03) discard;
@@ -110,20 +114,22 @@ float furHash(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p,
 /** hair length over the body (rest pose, life-size metres, rig space: +z forward, y up) */
 export function bodyHair(p: THREE.Vector3) {
   const ruff = Math.exp(-((p.z - 0.18) ** 2) / (2 * 0.045 ** 2)); // the mane round the neck and chest
-  const belly = THREE.MathUtils.smoothstep(0.2, 0.15, p.y);
-  const rump = THREE.MathUtils.smoothstep(-0.12, -0.2, p.z) * 0.3;
+  const belly = 1 - THREE.MathUtils.smoothstep(p.y, 0.15, 0.2); // (three's smoothstep is (x, min, max))
+  const rump = (1 - THREE.MathUtils.smoothstep(p.z, -0.2, -0.12)) * 0.3;
   return 1 + ruff * 0.75 + belly * 0.35 + rump;
 }
 export function legHair(p: THREE.Vector3) {
   // full "trousers" on the hind legs, short on the lower leg, tufts between the toes
-  return 0.2 + THREE.MathUtils.smoothstep(0.02, 0.15, p.y) * (p.z < 0 ? 1.0 : 0.75);
+  return 0.2 + THREE.MathUtils.smoothstep(p.y, 0.02, 0.15) * (p.z < 0 ? 1.0 : 0.75);
 }
 export const tailHair = () => 2.0;
 /** head (head-local metres: +z = face): short on the flat face, full cheeks, longer at the back */
 export function headHair(p: THREE.Vector3) {
-  const face = THREE.MathUtils.smoothstep(0.008, 0.03, p.z);
-  const eyes = Math.exp(-(((Math.abs(p.x) - 0.0215) ** 2) + (p.y - 0.009) ** 2) / (2 * 0.013 ** 2)) * THREE.MathUtils.smoothstep(0.015, 0.03, p.z);
-  const cheek = THREE.MathUtils.smoothstep(0.02, 0.045, Math.abs(p.x)) * THREE.MathUtils.smoothstep(0.01, -0.02, p.y) * 0.6;
-  const back = THREE.MathUtils.smoothstep(0.0, -0.04, p.z) * 0.6;
-  return Math.max(0.08, 0.85 - face * 0.72 - eyes * 0.8 + cheek + back);
+  const ss = THREE.MathUtils.smoothstep;
+  const front = ss(p.z, -0.01, 0.02); // the face: short, velvety hair
+  const eye = Math.exp(-(((Math.abs(p.x) - 0.0196) ** 2) + (p.y - 0.008) ** 2) / (2 * 0.0095 ** 2)) * ss(p.z, 0.0, 0.02);
+  const nose = Math.exp(-((p.x ** 2) + (p.y + 0.004) ** 2) / (2 * 0.012 ** 2)) * ss(p.z, 0.02, 0.04);
+  const cheek = ss(Math.abs(p.x), 0.022, 0.045) * ss(-p.y, 0.0, 0.02) * 0.7; // full cheeks below the eyes
+  const back = ss(-p.z, 0.0, 0.04) * 0.6;
+  return Math.max(0.04, 0.9 - front * 0.6 - eye * 0.95 - nose * 0.95 + cheek + back);
 }
