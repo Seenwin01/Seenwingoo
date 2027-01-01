@@ -355,6 +355,10 @@ export class Person {
 
   /** speed in m/s; lookAt (world) or null; umbrella up? */
   update(dt: number, speed: number, pose: Pose, lookAt: THREE.Vector3 | null, umbrella: boolean) {
+    // a zero-length frame must never poison the state with NaN (0/0 speed)
+    if (!(dt > 0) || !Number.isFinite(dt)) return;
+    if (!Number.isFinite(speed)) speed = 0;
+    if (!Number.isFinite(this.v)) this.v = 0;
     this.time += dt;
     const k = this.k;
     const vr = speed / k; // rig-space speed
@@ -638,7 +642,7 @@ export class Crowd {
   }
 
   update(dt: number, cat: THREE.Vector3, catSpeed: number, rain: number) {
-    if (!this.agents.length) return;
+    if (!this.agents.length || !(dt > 0) || !Number.isFinite(dt)) return;
     dt = Math.min(dt, 0.1);
     this.frame++;
     const catV = new THREE.Vector2(cat.x, cat.z);

@@ -488,7 +488,7 @@ const camTarget = new THREE.Vector3();
 function tick() {
   const realDt = clock.getDelta();
   // cap long stalls (tab switch) but keep slow devices walking at true speed
-  const dt = Math.min(0.25, realDt);
+  const dt = Math.min(0.25, Math.max(realDt, 0.001)); // never 0: speeds are distance / dt
   simTime += dt;
   watchPerformance(realDt);
   // input → desired direction in camera space
