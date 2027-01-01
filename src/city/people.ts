@@ -151,6 +151,8 @@ export type Pose = 'walk' | 'idle' | 'browse' | 'photo' | 'look';
 
 export class Person {
   mesh!: THREE.SkinnedMesh;
+  /** on a phone call: right hand to the ear */
+  onPhone = false;
   private high = false;
   /** only people near the player cast shadows (they are cheap to draw but expensive to shadow) */
   setShadow(on: boolean) { const v = on && this.high; if (this.mesh.castShadow !== v) this.mesh.castShadow = v; }
@@ -416,6 +418,7 @@ export class Person {
     if (pose === 'browse') { tL = V(-0.25, -1.0, -0.15); tR = V(-0.25, -1.0, 0.15); }
     if (pose === 'photo') { tL = V(-1.15, -1.45, -0.28); tR = V(-1.15, -1.45, 0.28); }
     if (pose === 'look') { tL = V(0.05, -0.2, 0.1); tR = V(0.05, -0.2, -0.1); }
+    if (this.onPhone && !umbrella && pose !== 'photo') tR = V(-0.3, -2.35, -0.6);
     if (umbrella) tR = V(-0.5, -1.55, 0.05);
     this.armL.lerp(tL, Math.min(1, dt * 7));
     this.armR.lerp(tR, Math.min(1, dt * 7));
@@ -423,7 +426,8 @@ export class Person {
     b.foreL.rotation.set(this.armL.y, 0, 0);
     b.upperR.rotation.set(this.armR.x, 0, this.armR.z);
     b.foreR.rotation.set(this.armR.y, 0, 0);
-    this.phone.visible = pose === 'photo';
+    this.phone.visible = pose === 'photo' || (this.onPhone && !umbrella);
+    if (this.onPhone) b.head.rotation.z = -0.12; // head tipped towards the phone
 
     // legs: IK with heel strike → flat → heel-off → toe push
     this.rig.updateMatrixWorld(true);
@@ -549,6 +553,9 @@ interface Agent {
   p: Person; path: number; i: number; t: number; dir: 1 | -1; speed: number; lateral: number;
   heading: number; mode: Pose; timer: number; face: number; check: number; lookAt: THREE.Vector3 | null;
   pos: THREE.Vector3;
+  /** walking together: a follower copies its leader's route, side by side */
+  leader: Agent | null; follower: Agent | null; side: number;
+  phoneT: number; chat: boolean; hidden: boolean;
 }
 
 /** what the crowd needs from the Sunday market */
@@ -604,10 +611,15 @@ export class Crowd {
     for (let n = 0; n < N; n++) {
       const person = new Person(1000 + n * 17 + Math.floor(Math.random() * 1000), mat, high);
       this.group.add(person.root);
-      const a: Agent = { p: person, path: 0, i: 0, t: 0, dir: 1, speed: 1.15 + Math.random() * 0.35, lateral: (Math.random() - 0.5) * 0.9, heading: 0, mode: 'walk', timer: 0, face: 0, check: Math.random(), lookAt: null, pos: new THREE.Vector3() };
+      const a: Agent = { p: person, path: 0, i: 0, t: 0, dir: 1, speed: 1.15 + Math.random() * 0.35, lateral: (Math.random() - 0.5) * 0.9, heading: 0, mode: 'walk', timer: 0, face: 0, check: Math.random(), lookAt: null, pos: new THREE.Vector3(), leader: null, follower: null, side: 1, phoneT: 0, chat: false, hidden: false };
+      // about one in five walks with the person before them (couples, friends, a parent and child)
+      const prevA = this.agents[this.agents.length - 1];
+      if (n % 5 === 2 && prevA && !prevA.leader && !prevA.follower && prevA.p.look.role !== 'monk' && person.look.role !== 'monk') {
+        a.leader = prevA; prevA.follower = a; a.side = prevA.lateral > 0 ? -1 : 1; a.speed = prevA.speed;
+      }
       if (person.look.role === 'monk') a.speed = 0.95;
       this.agents.push(a);
-      this.respawn(a, spawnAt, n < 12 ? 6 : 15, n < 12 ? 35 : 85);
+      if (!a.leader) this.respawn(a, spawnAt, n < 12 ? 6 : 15, n < 12 ? 35 : 85);
     }
   }
 
@@ -663,6 +675,49 @@ export class Crowd {
     }
   }
 
+  /** walk beside the leader (same route, offset sideways); when the leader stops to chat, face them */
+  private follow(a: Agent, dt: number, cat: THREE.Vector3, rain: number) {
+    const L = a.leader!;
+    a.path = L.path; a.i = L.i; a.t = L.t; a.dir = L.dir;
+    a.lateral = THREE.MathUtils.clamp(L.lateral + a.side * 0.62, -1.1, 1.1);
+    const prev = a.pos.clone();
+    this.pointOf(a, a.pos);
+    if (!Number.isFinite(a.pos.x)) a.pos.copy(L.pos);
+    const walking = L.mode === 'walk';
+    const moved = walking ? Math.min(prev.distanceTo(a.pos) / dt, 2.2) : 0;
+    let look: THREE.Vector3 | null = null;
+    if (walking) {
+      a.mode = 'walk';
+      a.heading += Math.atan2(Math.sin(L.heading - a.heading), Math.cos(L.heading - a.heading)) * Math.min(1, dt * 5);
+      // a glance at the friend now and then while walking
+      if (Math.sin(performance.now() * 0.0007 + a.side) > 0.8) look = new THREE.Vector3(L.pos.x, 1.55, L.pos.z);
+    } else if (L.mode === 'browse') {
+      a.mode = 'browse';
+      a.heading += Math.atan2(Math.sin(L.face - a.heading), Math.cos(L.face - a.heading)) * Math.min(1, dt * 4);
+    } else {
+      a.mode = 'idle';
+      const want = Math.atan2(L.pos.x - a.pos.x, L.pos.z - a.pos.z);
+      a.heading += Math.atan2(Math.sin(want - a.heading), Math.cos(want - a.heading)) * Math.min(1, dt * 3);
+      look = L.mode === 'photo' || L.mode === 'look' ? L.lookAt : new THREE.Vector3(L.pos.x, 1.55, L.pos.z);
+    }
+    const dCat = Math.hypot(a.pos.x - cat.x, a.pos.z - cat.z);
+    a.p.root.position.copy(a.pos);
+    if (this.ground) a.p.root.position.y = this.ground(a.pos.x, a.pos.z);
+    a.p.root.rotation.y = a.heading;
+    a.p.setShadow(dCat < 35);
+    a.p.onPhone = false;
+    if (dCat < 70 || this.frame % 2 === 0) a.p.update(dCat < 70 ? dt : dt * 2, moved, a.mode, look, rain > 0.35);
+  }
+
+  /** how busy the streets are (1 = everyone out; night thins the crowd) */
+  private density = 1;
+  setDensity(k: number) {
+    if (Math.abs(k - this.density) < 0.02) return;
+    this.density = k;
+    const keep = Math.round(this.agents.length * k);
+    this.agents.forEach((a, i) => { a.hidden = i >= keep; });
+  }
+
   /** vendors stand behind the stalls nearest the player (re-assigned every second) */
   private updateVendors(dt: number, cat: THREE.Vector3) {
     if (!this.market || !this.vendors.length) return;
@@ -689,16 +744,16 @@ export class Crowd {
   }
 
   hit(x: number, z: number, r: number): boolean {
-    for (const a of this.agents) if (Math.hypot(a.pos.x - x, a.pos.z - z) < 0.3 + r) return true;
+    for (const a of this.agents) if (!a.hidden && !a.leader?.hidden && Math.hypot(a.pos.x - x, a.pos.z - z) < 0.3 + r) return true;
     return false;
   }
 
   get count() { return this.agents.length; }
-  positions(): Array<[number, number]> { return this.agents.map((a) => [a.pos.x, a.pos.z]); }
+  positions(): Array<[number, number]> { return this.agents.filter((a) => !a.hidden && !a.leader?.hidden).map((a) => [a.pos.x, a.pos.z]); }
   stats() {
     const m: Record<string, number> = {};
     for (const a of this.agents) m[a.mode] = (m[a.mode] ?? 0) + 1;
-    return { vendors: this.vendors.filter((v) => v.stall >= 0).length, people: this.agents.length, paths: this.paths.length, modes: m, roles: this.agents.map((a) => a.p.look.role), pos: this.agents.map((a) => [Math.round(a.pos.x), Math.round(a.pos.z)]) };
+    return { pairs: this.agents.filter((a) => a.leader).length, onPhone: this.agents.filter((a) => a.p.onPhone).length, chatting: this.agents.filter((a) => a.chat).length, visible: this.agents.filter((a) => !a.hidden && !a.leader?.hidden).length, vendors: this.vendors.filter((v) => v.stall >= 0).length, people: this.agents.length, paths: this.paths.length, modes: m, roles: this.agents.map((a) => a.p.look.role), pos: this.agents.map((a) => [Math.round(a.pos.x), Math.round(a.pos.z)]) };
   }
 
   update(dt: number, cat: THREE.Vector3, catSpeed: number, rain: number) {
@@ -709,6 +764,9 @@ export class Crowd {
     const catV = new THREE.Vector2(cat.x, cat.z);
     const gate = this.town?.gate;
     for (const a of this.agents) {
+      if (a.hidden || a.leader?.hidden) { if (a.p.root.visible) a.p.root.visible = false; continue; }
+      if (!a.p.root.visible) a.p.root.visible = true;
+      if (a.leader) { this.follow(a, dt, cat, rain); continue; }
       const dCat = Math.hypot(a.pos.x - cat.x, a.pos.z - cat.z);
       // crowd follows the player: far-behind people reappear somewhere ahead
       if (dCat > 120) { this.respawn(a, catV, 35, 85); continue; }
@@ -720,7 +778,14 @@ export class Crowd {
         if (a.mode === 'browse' || a.mode === 'photo') a.heading += Math.atan2(Math.sin(a.face - a.heading), Math.cos(a.face - a.heading)) * Math.min(1, dt * 4);
         if (a.mode === 'photo' && gate) a.lookAt = new THREE.Vector3(gate.x, 3, gate.z);
         if (a.mode === 'look') a.lookAt = cat.clone();
-        if (a.timer <= 0) a.mode = 'walk';
+        if (a.mode === 'idle' && a.chat && a.follower) {
+          // stopped for a chat: turn to face the friend and look at them
+          const f = a.follower;
+          const want = Math.atan2(f.pos.x - a.pos.x, f.pos.z - a.pos.z);
+          a.heading += Math.atan2(Math.sin(want - a.heading), Math.cos(want - a.heading)) * Math.min(1, dt * 3);
+          a.lookAt = new THREE.Vector3(f.pos.x, 1.55, f.pos.z);
+        }
+        if (a.timer <= 0) { a.mode = 'walk'; a.chat = false; }
       }
       if (a.mode === 'walk') {
         speed = a.speed * (umbrella ? 1.2 : 1);
@@ -731,7 +796,7 @@ export class Crowd {
         else if (dCat < 4 && catSpeed < 0.5) a.lookAt = cat.clone(); // glance at a cat sitting nearby
         // keep a little distance from the person ahead
         for (const o of this.agents) {
-          if (o === a) continue;
+          if (o === a || o === a.follower || o.hidden) continue;
           const dx = o.pos.x - a.pos.x, dz = o.pos.z - a.pos.z;
           const d = Math.hypot(dx, dz);
           if (d < 1.1 && dx * fwdX + dz * fwdZ > 0.2) { speed *= d < 0.6 ? 0 : 0.4; a.lateral += (a.lateral >= o.lateral ? 1 : -1) * dt * 0.6; }
@@ -744,7 +809,10 @@ export class Crowd {
           const shop = this.shops.find((s) => Math.hypot(s.x - a.pos.x, s.z - a.pos.z) < 2.0);
           if (shop && Math.random() < (umbrella ? 0.05 : this.market ? 0.45 : 0.28)) { a.mode = 'browse'; a.timer = 3 + Math.random() * 5; a.face = Math.atan2(-shop.nx, -shop.nz); }
           else if (gate && this.town?.inPlaza(a.pos.x, a.pos.z) && !umbrella && Math.random() < 0.3) { a.mode = 'photo'; a.timer = 3.5 + Math.random() * 3; a.face = Math.atan2(gate.x - a.pos.x, gate.z - a.pos.z); }
+          else if (a.follower && Math.random() < 0.1) { a.mode = 'idle'; a.chat = true; a.timer = 5 + Math.random() * 5; }
           else if (Math.random() < 0.04) { a.mode = 'idle'; a.timer = 2 + Math.random() * 3; }
+          // phone calls: start one now and then, while walking alone
+          if (!a.follower && a.phoneT <= 0 && a.p.look.role !== 'monk' && Math.random() < 0.035) a.phoneT = 8 + Math.random() * 22;
         }
         // advance along the path
         if (a.mode === 'walk' && speed > 0) {
@@ -776,6 +844,8 @@ export class Crowd {
       if (this.ground) a.p.root.position.y = this.ground(a.pos.x, a.pos.z);
       a.p.root.rotation.y = a.heading;
       a.p.setShadow(dCat < 35);
+      a.phoneT -= dt;
+      a.p.onPhone = a.phoneT > 0;
       // far people animate every other frame (they're small on screen)
       if (dCat < 70 || this.frame % 2 === 0) a.p.update(dCat < 70 ? dt : dt * 2, Math.min(moved, 2.2), a.mode, a.lookAt, umbrella);
     }

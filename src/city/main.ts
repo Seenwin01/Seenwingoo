@@ -12,6 +12,9 @@ import { MarketUI } from './marketUi';
 import { tileStatic } from './tiles';
 import { buildStreetDetails } from './streets';
 import { Dogs } from './dogs';
+import { buildTemples } from './temples';
+import { Signals } from './signals';
+import { Clouds } from './clouds';
 import { KINDS as STALL_KINDS } from './market';
 const STALL_LABEL: Record<string, string> = Object.fromEntries(Object.entries(STALL_KINDS).map(([k, v]) => [k, v.label]));
 import { DustParticles, makeColorGradePass, setupSky } from './realism';
@@ -152,6 +155,8 @@ function setupComposer() {
   composer.addPass(makeColorGradePass());
 }
 
+const clouds = new Clouds();
+scene.add(clouds.mesh);
 const dust = new DustParticles();
 scene.add(dust.points);
 
@@ -385,13 +390,15 @@ let crowd: Crowd | null = null;
 let traffic: Traffic | null = null;
 let market: Market | null = null;
 let dogs: Dogs | null = null;
+let signals: Signals | null = null;
+let templeHit: (x: number, z: number, r: number) => boolean = () => false;
 /** walking-surface height: pavements, roads, the plaza */
 let groundAt: (x: number, z: number) => number = () => 0;
 let groundY = 0;
 let setPuddles: (k: number) => void = () => {};
 let marketUi: MarketUI | null = null;
 /** solid for the cat: buildings, walls, trees, poles, water — and people */
-const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r));
+const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r));
 const cat = new Cat();
 scene.add(cat.root);
 let city: BuiltCity | null = null;
@@ -671,6 +678,8 @@ function tick() {
   WIND.time.value += dt;
   setPuddles(atmos.wet);
   WIND.strength.value = 1 + atmos.rainAmt * 1.6;
+  // fewer people out at night and in the rain (the market keeps everyone out)
+  crowd?.setDensity(market ? 1 : (atmos.time === 'night' ? 0.55 : 1) * (1 - atmos.rainAmt * 0.3));
   crowd?.update(dt, cat.root.position, moved, atmos.rainAmt);
   dogs?.update(dt, cat.root.position, moved > 4.5 || airborne || windup >= 0);
   if (market) {
@@ -680,6 +689,7 @@ function tick() {
     for (let i = 0; i < market.stalls.length; i += 3) md = Math.min(md, Math.hypot(market.stalls[i].x - cat.root.position.x, market.stalls[i].z - cat.root.position.z));
     sound.setCrowd(Math.max(0, 1 - md / 60) * (1 - atmos.rainAmt * 0.6));
   }
+  signals?.update(dt);
   if (traffic) {
     traffic.update(dt, cat.root.position, crowd ? crowd.positions() : []);
     traffic.setNight(atmos.night);
@@ -725,6 +735,7 @@ function tick() {
     camera.lookAt(camera.position.x + fx, eyeY + Math.tan(pitch), camera.position.z + fz);
   }
 
+  clouds.update(dt, camera, sunDir, atmos.night, atmos.time === 'sunset', atmos.rainAmt);
   // sun & shadow box follow the player
   sun.position.set(p.x + sunDir.x * 200, sunDir.y * 200, p.z + sunDir.z * 200);
   sun.target.position.set(p.x, 0, p.z);
@@ -822,6 +833,11 @@ async function start() {
   mark('city');
   scene.add(city.group);
   grid = new CollisionGrid(city);
+  // Lanna viharns (and chedis) on the real temple footprints
+  const temples = buildTemples(city, grid, quality === 'high');
+  scene.add(temples.group);
+  templeHit = temples.hit;
+  if (DEBUG) (window as unknown as Record<string, unknown>).__cityTemples = { temples: temples.count, chedis: temples.chedis, list: city.temples.map((t) => [Math.round(t.cx), Math.round(t.cz), Math.round(t.L), Math.round(t.W)]) };
   $('placeName').textContent = data.name;
 
   // spawn just outside the gate (east side, on Tha Phae road) and place kiosks around it
@@ -879,6 +895,10 @@ async function start() {
   if (DEBUG) { (window as unknown as Record<string, unknown>).__cityCrowd = () => crowd?.stats(); (window as unknown as Record<string, unknown>).__cityCrowdObj = crowd; }
   // traffic: rot daeng, tuk-tuks, scooters, cars — driving on the left
   traffic = new Traffic(data, grid, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high', market ? market.closed : undefined);
+  signals = new Signals(data, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high' ? 4 : 3);
+  scene.add(signals.group);
+  traffic.signals = signals;
+  if (DEBUG) (window as unknown as Record<string, unknown>).__citySignals = () => signals?.stats();
   traffic.onHorn = (kind, dist, x, z) => sound.horn(kind, dist, x !== undefined && z !== undefined ? panOf(x, z) : 0);
   scene.add(traffic.group);
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityTraffic = () => traffic?.stats();
@@ -902,7 +922,7 @@ async function start() {
   if (city.waterHigh) city.waterHigh.userData.noTile = true;
   mark('traffic');
   const noTile = DEBUG && new URLSearchParams(location.search).has('notile');
-  const tiled = noTile ? [] : [tileStatic(city.group), tileStatic(town.group), tileStatic(streets.group), market ? tileStatic(market.group) : { split: 0, tiles: 0 }];
+  const tiled = noTile ? [] : [tileStatic(city.group), tileStatic(town.group), tileStatic(streets.group), tileStatic(temples.group), market ? tileStatic(market.group) : { split: 0, tiles: 0 }];
   if (DEBUG) {
     const w = window as unknown as Record<string, unknown>;
     w.__cityTiles = tiled;

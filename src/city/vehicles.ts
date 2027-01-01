@@ -274,6 +274,8 @@ export class Traffic {
   /** horn callback (sound) */
   onHorn: ((kind: Kind, dist: number, x?: number, z?: number) => void) | null = null;
   honks = 0;
+  /** traffic lights (optional) */
+  signals: { blockFor(x: number, z: number, heading: number, look: number): number } | null = null;
 
   constructor(data: CityData, grid: CollisionGrid, centre: THREE.Vector2, high: boolean, closed?: (x: number, z: number) => boolean) {
     this.lanes = buildLanes(data, grid, centre, closed);
@@ -397,6 +399,11 @@ export class Traffic {
         if (o === c) continue;
         const d = test(o.pos.x, o.pos.z, o.model.width / 2);
         if (d - o.model.length / 2 < block) { block = d - o.model.length / 2; isCat = false; }
+      }
+      // traffic lights: stop at the line on red (and on amber if there is room)
+      if (this.signals) {
+        const sb = this.signals.blockFor(c.pos.x, c.pos.z, c.heading, look + 8) - c.model.length / 2;
+        if (sb < block) { block = sb; isCat = false; }
       }
       // slow for corners: compare heading now with heading a few metres on
       const ahead = new THREE.Vector3();

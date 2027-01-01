@@ -264,6 +264,8 @@ export interface BuiltCity {
   waterways: Array<[number[], number]>;
   roads: Array<[number[], number, number]>;
   counts: { buildings: number; roads: number; water: number; green: number };
+  /** roughly rectangular temple buildings, left out of the box mesh: built as Lanna viharns by temples.ts */
+  temples: Array<{ cx: number; cz: number; dx: number; dz: number; L: number; W: number; idx: number }>;
 }
 
 export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoSet | null = null): BuiltCity {
@@ -401,6 +403,7 @@ export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoS
   }
 
   // Buildings — one merged mesh with vertex colours
+  const temples: BuiltCity['temples'] = [];
   const bmb = new MeshBuilder(3);
   const roofMb = new MeshBuilder(3);
   const plasterS = photo ? null : makeSurface('plaster');
@@ -424,6 +427,34 @@ export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoS
     const roofColor = new THREE.Color(roofs[Math.floor(hash01(idx + 3) * roofs.length)]);
     const height = Math.max(3, h);
     const n = ring.length / 2;
+    // temples: fit an oriented rectangle along the longest edge; if it fits well, build a real Lanna viharn instead
+    if (kind === 2 && area > 50 && area < 2500) {
+      let bl = 0, bdx = 1, bdz = 0;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        const ex = ring[j * 2] - ring[i * 2], ez = ring[j * 2 + 1] - ring[i * 2 + 1];
+        const el = Math.hypot(ex, ez);
+        if (el > bl) { bl = el; bdx = ex / el; bdz = ez / el; }
+      }
+      let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const x = ring[i * 2], z = ring[i * 2 + 1];
+        const a = x * bdx + z * bdz, b = -x * bdz + z * bdx;
+        a0 = Math.min(a0, a); a1 = Math.max(a1, a); b0 = Math.min(b0, b); b1 = Math.max(b1, b);
+      }
+      const L = a1 - a0, W = b1 - b0;
+      if (area / (L * W) > 0.72 && Math.min(L, W) > 5) {
+        const ac = (a0 + a1) / 2, bc = (b0 + b1) / 2;
+        const cx = ac * bdx - bc * bdz, cz = ac * bdz + bc * bdx;
+        // length axis = the longer side
+        const along = L >= W;
+        temples.push({ cx, cz, dx: along ? bdx : -bdz, dz: along ? bdz : bdx, L: Math.max(L, W), W: Math.min(L, W), idx });
+        let mnx = Infinity, mnz = Infinity, mxx = -Infinity, mxz = -Infinity;
+        for (let i = 0; i < n; i++) { mnx = Math.min(mnx, ring[i * 2]); mxx = Math.max(mxx, ring[i * 2]); mnz = Math.min(mnz, ring[i * 2 + 1]); mxz = Math.max(mxz, ring[i * 2 + 1]); }
+        footprints.push({ ring, minX: mnx, minZ: mnz, maxX: mxx, maxZ: mxz, h: 9 });
+        return;
+      }
+    }
     let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
     let edgeRun = 0;
     for (let i = 0; i < n; i++) {
@@ -493,6 +524,7 @@ export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoS
     }),
     waterways: data.ww,
     roads: data.r,
+    temples,
     counts: { buildings: footprints.length, roads: data.r.length, water: data.w.length + data.ww.length, green: data.g.length },
   };
 }
