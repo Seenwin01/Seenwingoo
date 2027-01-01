@@ -23,6 +23,8 @@ import { DustParticles, makeColorGradePass, setupSky } from './realism';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 
 const AREA = new URLSearchParams(location.search).get('area') || 'thaphae';
 const DEBUG = new URLSearchParams(location.search).has('debug');
@@ -144,10 +146,26 @@ let justLanded = 0;
 // Ambient occlusion is baked into the geometry instead (free at runtime; screen-space AO halved
 // the frame rate on integrated laptop GPUs).
 let composer: EffectComposer | null = null;
+let bloom: UnrealBloomPass | null = null;
+let gtao: GTAOPass | null = null;
 function setupComposer() {
-  if (quality !== 'high') return;
+  // economy detail on a computer still gets bloom (cheap); phones in economy render straight to the screen
+  if (quality !== 'high' && isTouch) return;
   composer = new EffectComposer(renderer);
   composer.addPass(new RenderPass(scene, camera));
+  const w = window.innerWidth, h = window.innerHeight;
+  if (quality === 'high') {
+    // ambient occlusion: soft darkening in corners, under eaves, where walls meet the ground
+    gtao = new GTAOPass(scene, camera, w, h);
+    gtao.output = GTAOPass.OUTPUT.Default;
+    gtao.blendIntensity = 0.85;
+    gtao.updateGtaoMaterial({ radius: 0.9, distanceExponent: 1.4, thickness: 1.2, scale: 1.0, samples: 12 });
+    gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 12 });
+    composer.addPass(gtao);
+  }
+  // bloom: bright lamps, signs and headlights glow a little, like a real camera lens (stronger at night)
+  bloom = new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.12, 0.55, 1.15);
+  composer.addPass(bloom);
   // signs drawn on top like game markers
   const ui = new RenderPass(uiScene, camera);
   ui.clear = false;
@@ -310,8 +328,8 @@ function panOf(x: number, z: number) {
   return (dx * Math.cos(camYaw) - dz * Math.sin(camYaw)) / d;
 }
 let camPitch = 0.42;
-let camDistNow = 5.2; // after collision
-let camDist = 5.2; // close enough to see the cat's face and gait
+let camDistNow = 3.9; // after collision
+let camDist = 3.9; // close enough to see the cat's face and gait
 let dragging: { id: number; x: number; y: number } | null = null;
 canvas.addEventListener('pointerdown', (e) => {
   if (dragging) return;
@@ -333,7 +351,7 @@ canvas.addEventListener('pointerup', endDrag);
 canvas.addEventListener('pointercancel', endDrag);
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  camDist = Math.max(2.5, Math.min(40, camDist * (1 + Math.sign(e.deltaY) * 0.1)));
+  camDist = Math.max(1.8, Math.min(40, camDist * (1 + Math.sign(e.deltaY) * 0.1)));
 }, { passive: false });
 
 // touch joystick
@@ -632,7 +650,7 @@ function tick() {
       vy -= GRAVITY * h;
       catY += vy * h;
       const nx = p.x + airVel.x * h, nz = p.z + airVel.y * h;
-      if (!solidFor(nx, nz, 0.45)) { p.x = nx; p.z = nz; } else airVel.set(0, 0);
+      if (!solidFor(nx, nz, 0.32)) { p.x = nx; p.z = nz; } else airVel.set(0, 0);
       if (catY <= 0) {
         catY = 0; vy = 0; airborne = false;
         landT = airPounce ? 1 : 0.7;
@@ -656,7 +674,7 @@ function tick() {
     diff = Math.atan2(Math.sin(diff), Math.cos(diff));
     heading += diff * Math.min(1, dt * 10);
     const p = cat.root.position;
-    const r = 0.45;
+    const r = 0.32;
     const lim = (data?.half ?? 300) + 40;
     const inBounds = (x: number, z: number) => Math.abs(x) < lim && Math.abs(z) < lim;
     const ox = p.x, oz = p.z;
@@ -728,7 +746,7 @@ function tick() {
 
   // camera follows behind, gently
   const p = cat.root.position;
-  camTarget.lerp(new THREE.Vector3(p.x, 0.6 + groundY + catY * 0.5, p.z), Math.min(1, dt * 8));
+  camTarget.lerp(new THREE.Vector3(p.x, 0.45 + groundY + catY * 0.5, p.z), Math.min(1, dt * 8));
   // camera collision: march from the cat towards the camera and stop just before a wall or building
   let allowed = camDist;
   if (grid) {
@@ -751,13 +769,14 @@ function tick() {
   if (firstPerson) {
     // the cat's own eyes: low, just above the nose, looking where the camera faces
     const fx = -Math.sin(camYaw), fz = -Math.cos(camYaw);
-    const eyeY = groundY + catY + (stalking ? 0.32 : 0.5);
-    camera.position.set(p.x + Math.sin(heading) * 0.42, eyeY, p.z + Math.cos(heading) * 0.42);
+    const eyeY = groundY + catY + (stalking ? 0.23 : 0.36);
+    camera.position.set(p.x + Math.sin(heading) * 0.3, eyeY, p.z + Math.cos(heading) * 0.3);
     const pitch = THREE.MathUtils.clamp(0.3 - camPitch, -0.9, 0.7);
     camera.lookAt(camera.position.x + fx, eyeY + Math.tan(pitch), camera.position.z + fz);
   }
 
   clouds.update(dt, camera, sunDir, atmos.night, atmos.time === 'sunset', atmos.rainAmt);
+  if (bloom) { bloom.strength = 0.08 + atmos.night * 0.3; bloom.threshold = 1.2 - atmos.night * 0.2; }
   // sun & shadow box follow the player
   sun.position.set(p.x + sunDir.x * 200, sunDir.y * 200, p.z + sunDir.z * 200);
   sun.target.position.set(p.x, 0, p.z);

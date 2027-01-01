@@ -299,6 +299,69 @@ export function buildStreetDetails(data: CityData, grid: CollisionGrid, town: To
     puddleMat.opacity = Math.min(1, k * 1.1) * 0.88;
   };
 
+  // ---- road wear: dark asphalt repair patches, tyre-darkened lane centres' oil drips, cracked edges ----
+  // one small canvas atlas (4 cells) + one merged mesh, drawn just above the road surface
+  const wearTex = (() => {
+    const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+    const g = c.getContext('2d')!;
+    let sd = 7; const r = () => ((sd = (sd * 16807) % 2147483647) / 2147483647);
+    // cell 0: rectangular repair patch (newer, darker asphalt with a crisp sealed edge)
+    g.fillStyle = 'rgba(18,18,20,0.62)'; g.fillRect(8, 10, 112, 108);
+    g.strokeStyle = 'rgba(8,8,8,0.55)'; g.lineWidth = 3; g.strokeRect(8, 10, 112, 108);
+    for (let k = 0; k < 400; k++) { g.fillStyle = `rgba(${r() < 0.5 ? 60 : 10},${r() < 0.5 ? 60 : 10},${r() < 0.5 ? 62 : 12},${r() * 0.25})`; g.fillRect(8 + r() * 112, 10 + r() * 108, 2, 2); }
+    // cell 1: oil drip stain (soft, slightly iridescent brown-black blobs)
+    for (let k = 0; k < 9; k++) {
+      const x = 192 + (r() - 0.5) * 60, y = 64 + (r() - 0.5) * 70, rr = 8 + r() * 22;
+      const gr = g.createRadialGradient(x, y, 0, x, y, rr); gr.addColorStop(0, 'rgba(14,12,10,0.55)'); gr.addColorStop(1, 'rgba(14,12,10,0)');
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, rr, 0, Math.PI * 2); g.fill();
+    }
+    // cell 2: irregular patched pothole
+    g.fillStyle = 'rgba(22,22,24,0.6)'; g.beginPath();
+    for (let k = 0; k < 14; k++) { const a = (k / 14) * Math.PI * 2, rr = 34 + r() * 22; g.lineTo(320 + Math.cos(a) * rr, 64 + Math.sin(a) * rr); }
+    g.closePath(); g.fill();
+    // cell 3: crack network (thin dark sealed cracks)
+    g.strokeStyle = 'rgba(10,10,10,0.6)'; g.lineWidth = 1.6;
+    for (let k = 0; k < 7; k++) {
+      let x = 384 + r() * 128, y = r() * 128; g.beginPath(); g.moveTo(x, y);
+      for (let j = 0; j < 8; j++) { x += (r() - 0.5) * 30; y += (r() - 0.5) * 30; g.lineTo(Math.max(386, Math.min(510, x)), Math.max(2, Math.min(126, y))); }
+      g.stroke();
+    }
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
+  })();
+  const wearGeos: THREE.BufferGeometry[] = [];
+  let wear = 0;
+  data.r.forEach(([line, width, kind]) => {
+    if (kind === 2) return;
+    for (let i = 0; i < line.length / 2 - 1; i++) {
+      const ax = line[i * 2], az = line[i * 2 + 1], bx = line[i * 2 + 2], bz = line[i * 2 + 3];
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 4) continue;
+      const yaw = Math.atan2(bx - ax, bz - az);
+      const nx = -(bz - az) / len, nz = (bx - ax) / len;
+      for (let t = 3 + rng() * 14; t < len - 2; t += 9 + rng() * 22) {
+        const x = ax + ((bx - ax) * t) / len, z = az + ((bz - az) * t) / len;
+        if (Math.hypot(x - centre.x, z - centre.y) > 210 || grid.inWater(x, z) || town?.inPlaza(x, z)) continue;
+        const cell = Math.floor(rng() * 4);
+        // oil drips sit in the middle of a lane (under where engines stand); patches anywhere
+        const off = cell === 1 ? (rng() < 0.5 ? -1 : 1) * width * 0.25 : (rng() - 0.5) * width * 0.6;
+        const w = cell === 1 ? 0.9 + rng() * 0.6 : cell === 3 ? 2 + rng() * 2 : 1.2 + rng() * 2.4;
+        const l = cell === 0 ? w * (0.8 + rng() * 1.4) : w * (0.8 + rng() * 0.4);
+        const gq = new THREE.PlaneGeometry(w, l).rotateX(-Math.PI / 2).rotateY(yaw + (cell === 0 ? 0 : rng() * 6)).translate(x + nx * off, 0.083, z + nz * off);
+        const uv = gq.getAttribute('uv') as THREE.BufferAttribute;
+        for (let k = 0; k < uv.count; k++) uv.setX(k, (cell + uv.getX(k)) / 4);
+        wearGeos.push(gq); wear++;
+      }
+    }
+  });
+  if (wearGeos.length) {
+    const wearMat = new THREE.MeshStandardMaterial({ map: wearTex, transparent: true, depthWrite: false, roughness: 0.75, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    wearMat.userData.noWet = true;
+    const wm = new THREE.Mesh(mergeGeometries(wearGeos), wearMat);
+    wm.receiveShadow = high;
+    wm.renderOrder = 1;
+    group.add(wm);
+  }
+
   /** height of the walking surface at (x, z): pavement, road, plaza or plain ground */
   const ground = (x: number, z: number) => {
     if (paveCells.has(Math.floor(x * 2) + ',' + Math.floor(z * 2))) return Y_PAVE;
@@ -306,5 +369,5 @@ export function buildStreetDetails(data: CityData, grid: CollisionGrid, town: To
     if (grid.onRoad(x, z)) return 0.08;
     return 0.02;
   };
-  return { group, ground, setWet, stats: { crossings, manholes, kerb: Math.round(kerbM), puddles: puddleSpots.length } };
+  return { group, ground, setWet, stats: { crossings, manholes, kerb: Math.round(kerbM), puddles: puddleSpots.length, wear } };
 }

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
-import { makeSurface } from './realism';
+import { macroVariation, makeSurface } from './realism';
 import { photoMaterialParams, tileFor, type PhotoSet } from './photo';
 
 /** Matches the compact format produced by worker/city.ts */
@@ -298,9 +298,9 @@ export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoS
   for (let i = 0; i < uvAttr.count; i++) uvAttr.setXY(i, uvAttr.getX(i) * (groundSize / 6), uvAttr.getY(i) * (groundSize / 6));
   const ground = new THREE.Mesh(
     groundGeo,
-    photo
+    macroVariation(photo
       ? new THREE.MeshStandardMaterial({ ...grassParams(), color: lin(0.5, 0.95, 0.5) }) // photo grass is straw-coloured: push it to a tropical green
-      : new THREE.MeshStandardMaterial({ color: '#8c9c6c', ...grassParams(), normalScale: new THREE.Vector2(0.8, 0.8) })
+      : new THREE.MeshStandardMaterial({ color: '#8c9c6c', ...grassParams(), normalScale: new THREE.Vector2(0.8, 0.8) }), 14, 0.15, 0.06)
   );
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = high;
@@ -314,7 +314,7 @@ export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoS
   const moss = photo ? lin(0.26, 0.55, 0.26) : new THREE.Color('#5f7a45');
   for (const ring of data.w) addRibbon(greenMb, ring, 3.2, 0.015, moss, true);
   if (!greenMb.empty) {
-    const gm = new THREE.Mesh(greenMb.build(), new THREE.MeshStandardMaterial({ vertexColors: true, ...grassParams() }));
+    const gm = new THREE.Mesh(greenMb.build(), macroVariation(new THREE.MeshStandardMaterial({ vertexColors: true, ...grassParams() }), 10, 0.14, 0.05));
     gm.receiveShadow = high;
     group.add(gm);
   }
@@ -338,9 +338,9 @@ export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoS
   if (!roadMb.empty) {
     const rm = new THREE.Mesh(
       roadMb.build(),
-      photo
+      macroVariation(photo
         ? new THREE.MeshStandardMaterial({ vertexColors: true, ...photoMaterialParams(photo.asphalt, 0.6) })
-        : new THREE.MeshStandardMaterial({ vertexColors: true, map: asphaltS!.map, normalMap: asphaltS!.normalMap, roughnessMap: asphaltS!.roughnessMap, normalScale: new THREE.Vector2(0.25, 0.25) })
+        : new THREE.MeshStandardMaterial({ vertexColors: true, map: asphaltS!.map, normalMap: asphaltS!.normalMap, roughnessMap: asphaltS!.roughnessMap, normalScale: new THREE.Vector2(0.25, 0.25) }), 7, 0.09, 0.02)
     );
     rm.receiveShadow = high;
     group.add(rm);
@@ -395,9 +395,9 @@ export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoS
   if (!wallMb.empty) {
     const wallMesh = new THREE.Mesh(
       wallMb.build(),
-      photo
+      macroVariation(photo
         ? new THREE.MeshStandardMaterial({ vertexColors: true, ...photoMaterialParams(photo.brick, 1.2), color: lin(1.15, 1.1, 1.08) })
-        : new THREE.MeshStandardMaterial({ vertexColors: true, map: brickS!.map, normalMap: brickS!.normalMap, roughnessMap: brickS!.roughnessMap, normalScale: new THREE.Vector2(1.3, 1.3) })
+        : new THREE.MeshStandardMaterial({ vertexColors: true, map: brickS!.map, normalMap: brickS!.normalMap, roughnessMap: brickS!.roughnessMap, normalScale: new THREE.Vector2(1.3, 1.3) }), 4, 0.2, 0.06)
     );
     wallMesh.castShadow = high;
     wallMesh.receiveShadow = high;
@@ -502,7 +502,7 @@ export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoS
     footprints.push({ ring, minX, minZ, maxX, maxZ, h: height });
   });
   // photo plaster is mid-grey (≈0.26 linear): brighten so the cream/white palette reads correctly
-  const bMat = photo
+  const bMat = macroVariation(photo
     ? new THREE.MeshStandardMaterial({ vertexColors: true, ...photoMaterialParams(photo.plaster, 0.8), color: lin(2.5, 2.5, 2.5) })
     : new THREE.MeshStandardMaterial({
         vertexColors: true,
@@ -511,9 +511,9 @@ export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoS
         roughnessMap: plasterS!.roughnessMap,
         normalScale: new THREE.Vector2(0.6, 0.6),
         metalness: 0,
-      });
+      }), 5, 0.1, 0.03);
   const roofMat = photo
-    ? new THREE.MeshStandardMaterial({ vertexColors: true, ...photoMaterialParams(photo.roof, 0.9), color: lin(2.1, 2.1, 2.1) })
+    ? macroVariation(new THREE.MeshStandardMaterial({ vertexColors: true, ...photoMaterialParams(photo.roof, 0.9), color: lin(2.1, 2.1, 2.1) }), 6, 0.2, 0.05)
     : bMat;
   for (const [mb, mat] of [[bmb, bMat], [roofMb, roofMat]] as const) {
     if (mb.empty) continue;

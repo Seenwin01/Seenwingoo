@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 /*
- * An orange-and-white tabby built like a real domestic cat, then drawn at 1.8× life size so it
+ * An orange-and-white tabby built like a real domestic cat, then drawn at 1.25× life size so it
  * reads well from the third-person camera.
  *
  * Anatomy (life-size metres, +z = forward, y = up, origin on the ground under the body)
@@ -22,7 +22,7 @@ import * as THREE from 'three';
  *    seconds it sits down and wraps its tail around its paws
  */
 
-const S = 1.8; // display scale
+const S = 1.25; // display scale (close to life size; a touch bigger so it reads on a phone)
 
 // ---------------------------------------------------------------------------
 // Fur textures (canvas): u runs around a body part, v along it

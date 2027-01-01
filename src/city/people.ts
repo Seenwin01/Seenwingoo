@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { contactShadow } from './realism';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { angDown, chainWeights, hash, loft, smooth, smoothSecs, type Sec } from './cat';
 import type { CityData, CollisionGrid } from './cityGeometry';
@@ -343,6 +344,8 @@ export class Person {
     mesh.frustumCulled = true;
     this.rig.add(mesh);
     mesh.bind(skel);
+    // soft contact shadow at the feet (outside the rig, so it stays flat on the ground)
+    this.root.add(contactShadow(0.75, 0.6, 0.02));
     this.mesh = mesh;
     this.high = high;
 

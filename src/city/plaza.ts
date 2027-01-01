@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CollisionGrid, hash01, isWallOutline, MeshBuilder, pointInRing, type BuiltCity, type CityData } from './cityGeometry';
 import { photoMaterialParams, tileFor, type PhotoSet } from './photo';
+import { macroVariation } from './realism';
 
 /*
  * "Town dressing" around Tha Phae Gate — the details that make a Thai street read as real:
@@ -249,7 +250,7 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
       const pave = new THREE.Mesh(
         mb.build(),
         photo
-          ? (tileFor(photo.paving, 3), new THREE.MeshStandardMaterial({ ...photoMaterialParams(photo.paving, 0.8), color: new THREE.Color().setRGB(2.5, 2.0, 1.8) }))
+          ? (tileFor(photo.paving, 3), macroVariation(new THREE.MeshStandardMaterial({ ...photoMaterialParams(photo.paving, 0.8), color: new THREE.Color().setRGB(2.5, 2.0, 1.8) }), 6, 0.16, 0.04))
           : new THREE.MeshStandardMaterial({ color: '#9a6f5a', roughness: 0.9 })
       );
       pave.receiveShadow = high;
@@ -320,6 +321,20 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
   const facadeMb = new MeshBuilder(1), signMb = new MeshBuilder(1), awnMb = new MeshBuilder(1), acMb = new MeshBuilder(1);
   let facades = 0;
   const awningCols = ['#2f7d4f', '#b23a2e', '#1f5f99', '#d98c1f', '#e6e1d3', '#6b3f8c'].map((c) => new THREE.Color(c));
+  // ---- depth on the fronts: pilasters, window hoods/sills, balconies, roof parapets, water tanks ----
+  const detailMb = acMb;
+  /** box against a wall: from `along0` to `along1` on the wall line, `out0`..`out1` metres out, y0..y1 high */
+  const wallBox = (ox: number, oz: number, dir: THREE.Vector3, nrm: THREE.Vector3, along0: number, along1: number, out0: number, out1: number, y0: number, y1: number, col: THREE.Color) => {
+    const P = (al: number, o: number, y: number) => V(ox + dir.x * al + nrm.x * o, y, oz + dir.z * al + nrm.z * o);
+    const dark = col.clone().multiplyScalar(0.82), under = col.clone().multiplyScalar(0.62);
+    detailMb.quad(P(along0, out1, y0), P(along1, out1, y0), P(along1, out1, y1), P(along0, out1, y1), nrm, col); // front
+    detailMb.quad(P(along0, out0, y1), P(along0, out1, y1), P(along1, out1, y1), P(along1, out0, y1), UP, col.clone().multiplyScalar(1.05)); // top
+    if (y0 > 0.2) detailMb.quad(P(along0, out0, y0), P(along1, out0, y0), P(along1, out1, y0), P(along0, out1, y0), UP.clone().negate(), under); // underside
+    detailMb.quad(P(along0, out0, y0), P(along0, out1, y0), P(along0, out1, y1), P(along0, out0, y1), dir.clone().negate(), dark);
+    detailMb.quad(P(along1, out1, y0), P(along1, out0, y0), P(along1, out0, y1), P(along1, out1, y1), dir, dark);
+  };
+  const concrete = new THREE.Color('#d9d3c6'), trimCol = new THREE.Color('#c9c1b0'), steel = new THREE.Color('#c3c8cc'), rail = new THREE.Color('#3a3936');
+  const tanked = new Set<number>();
   city.footprints.forEach((f, fi) => {
     const cx = (f.minX + f.maxX) / 2, cz = (f.minZ + f.maxZ) / 2;
     if (Math.hypot(cx - centre.x, cz - centre.y) > 190) return;
@@ -347,6 +362,42 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
       const dir = V((x1 - x0) / len, 0, (z1 - z0) / len);
       const seed = fi * 31 + i * 7;
       const awnCol = awningCols[Math.floor(rnd(seed) * awningCols.length)];
+      const tint = concrete.clone().multiplyScalar(0.9 + rnd(seed + 401) * 0.15);
+      // pilasters between the bays, floor to roof
+      for (let b = 0; b <= bays; b++) wallBox(x0, z0, dir, nrm, b * bw - 0.13, b * bw + 0.13, 0, 0.1, 0, f.h, tint.clone().multiplyScalar(0.96));
+      // a parapet along the roof edge, with a cap
+      if (f.h > 3.5) {
+        wallBox(x0, z0, dir, nrm, 0, len, 0, 0.16, f.h, f.h + 0.7, tint);
+        wallBox(x0, z0, dir, nrm, -0.05, len + 0.05, -0.05, 0.22, f.h + 0.7, f.h + 0.8, trimCol);
+      }
+      // a continuous floor ledge at every storey line: the Thai shophouse "กันสาด" rhythm
+      for (let fl = 1; fl < floors; fl++) wallBox(x0, z0, dir, nrm, 0, len, 0, 0.32, fl * 3.2 - 0.08, fl * 3.2 + 0.06, trimCol);
+      // a stainless water tank on a stand on some roofs (once per building)
+      if (f.h > 3.5 && !tanked.has(fi) && rnd(seed + 77) < 0.45) {
+        tanked.add(fi);
+        const tx = cx + (rnd(seed + 78) - 0.5) * (f.maxX - f.minX) * 0.4, tz = cz + (rnd(seed + 79) - 0.5) * (f.maxZ - f.minZ) * 0.4;
+        const ty = f.h + 1.0, tr = 0.55, th = 1.15;
+        const seg = 10;
+        for (let k = 0; k < seg; k++) {
+          const a0 = (k / seg) * Math.PI * 2, a1 = ((k + 1) / seg) * Math.PI * 2;
+          const p0 = V(tx + Math.cos(a0) * tr, 0, tz + Math.sin(a0) * tr), p1 = V(tx + Math.cos(a1) * tr, 0, tz + Math.sin(a1) * tr);
+          const nn = V(Math.cos((a0 + a1) / 2), 0, Math.sin((a0 + a1) / 2));
+          detailMb.quad(V(p0.x, ty, p0.z), V(p1.x, ty, p1.z), V(p1.x, ty + th, p1.z), V(p0.x, ty + th, p0.z), nn, steel.clone().multiplyScalar(0.85 + 0.15 * Math.max(0, nn.x)));
+          detailMb.tri(V(tx, ty + th + 0.12, tz), V(p0.x, ty + th, p0.z), V(p1.x, ty + th, p1.z), UP, steel);
+        }
+        // stand: four legs
+        for (const [lx, lz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+          const lxp = tx + lx * tr * 0.6, lzp = tz + lz * tr * 0.6;
+          wallBox(lxp, lzp, V(1, 0, 0), V(0, 0, 1), -0.04, 0.04, -0.04, 0.04, f.h + 0.8, ty, rail);
+        }
+        wallBox(tx - tr * 0.7, tz - tr * 0.7, V(1, 0, 0), V(0, 0, 1), 0, tr * 1.4, 0, tr * 1.4, ty - 0.08, ty, rail);
+        // a TV antenna mast beside it now and then
+        if (rnd(seed + 80) < 0.5) {
+          const ax = tx + tr + 0.6, az = tz;
+          wallBox(ax, az, V(1, 0, 0), V(0, 0, 1), -0.025, 0.025, -0.025, 0.025, f.h + 0.8, f.h + 3.6, rail);
+          for (let k = 0; k < 4; k++) wallBox(ax, az, V(1, 0, 0), V(0, 0, 1), -0.5 + k * 0.08, 0.5 - k * 0.08, -0.015, 0.015, f.h + 2.6 + k * 0.25, f.h + 2.63 + k * 0.25, rail);
+        }
+      }
       for (let b = 0; b < bays; b++) {
         const s0 = b * bw + 0.25, s1 = (b + 1) * bw - 0.25;
         const p0 = V(x0, 0, z0).addScaledVector(dir, s0), p1 = V(x0, 0, z0).addScaledVector(dir, s1);
@@ -380,6 +431,19 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
           let wTile = wk < 0.3 ? 4 : wk < 0.55 ? 5 : wk < 0.85 ? 6 : 7;
           if (wTile !== 7 && rnd(seed + b * 23 + fl * 3) < 0.45) wTile += 4; // this room has its light on after dark
           wallQuad(facadeMb, q0, q1, nrm, y + 0.85, y + 2.55, 0.03, tileUV(wTile));
+          // window surround: sill, lintel, and a concrete sun hood above
+          wallBox(x0, z0, dir, nrm, c0 - 0.12, c0 + w + 0.12, 0, 0.16, y + 0.75, y + 0.86, trimCol);
+          wallBox(x0, z0, dir, nrm, c0 - 0.1, c0 + w + 0.1, 0, 0.07, y + 2.55, y + 2.68, trimCol);
+          if (rnd(seed + b * 41 + fl) < 0.6) wallBox(x0, z0, dir, nrm, c0 - 0.3, c0 + w + 0.3, 0, 0.55, y + 2.78, y + 2.86, tint);
+          // a balcony with a solid parapet on about a third of the upper floors
+          if (rnd(seed + b * 43 + fl * 7) < 0.33 && bw > 2.6) {
+            const bo = 0.95;
+            wallBox(x0, z0, dir, nrm, s0, s1, 0, bo, y - 0.02, y + 0.12, tint); // slab
+            wallBox(x0, z0, dir, nrm, s0, s1, bo - 0.08, bo, y + 0.12, y + 1.0, tint.clone().multiplyScalar(0.97)); // front parapet
+            wallBox(x0, z0, dir, nrm, s0, s0 + 0.08, 0.1, bo - 0.08, y + 0.12, y + 1.0, tint.clone().multiplyScalar(0.9));
+            wallBox(x0, z0, dir, nrm, s1 - 0.08, s1, 0.1, bo - 0.08, y + 0.12, y + 1.0, tint.clone().multiplyScalar(0.9));
+            wallBox(x0, z0, dir, nrm, s0, s1, bo - 0.1, bo + 0.02, y + 1.0, y + 1.06, trimCol); // coping
+          }
           if (rnd(seed + b * 19 + fl) < 0.3) {
             // AC condenser: grey box hung under the window
             const a = q1.clone().addScaledVector(dir, 0.1).addScaledVector(nrm, 0.03);

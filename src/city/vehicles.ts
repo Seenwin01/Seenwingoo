@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { contactShadow } from './realism';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { CityData, CollisionGrid } from './cityGeometry';
@@ -194,6 +195,8 @@ export function buildModel(kind: Kind, seed: number, rider = true): Model {
     group.add(new THREE.Mesh(g, mat));
   }
   glow(model, V(0, 0.05, model.length / 2));
+  // soft contact shadow under the body and tyres
+  group.add(contactShadow(model.width * 1.25, model.length * 1.12, 0.02));
   return model;
 }
 

@@ -288,3 +288,77 @@ export class DustParticles {
     (this.points.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Contact shadows: a soft dark patch where things touch the ground. Cheap, works with or without
+// shadow maps, and stops cars, people and street clutter from looking like they float.
+// ---------------------------------------------------------------------------
+let contactTex: THREE.Texture | null = null;
+export function contactShadowTexture() {
+  if (contactTex) return contactTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  const gr = g.createRadialGradient(32, 32, 2, 32, 32, 31);
+  gr.addColorStop(0, 'rgba(0,0,0,0.85)');
+  gr.addColorStop(0.55, 'rgba(0,0,0,0.45)');
+  gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 64, 64);
+  contactTex = new THREE.CanvasTexture(c);
+  return contactTex;
+}
+let contactMat: THREE.MeshBasicMaterial | null = null;
+export function contactShadowMaterial(opacity = 0.55) {
+  if (!contactMat) contactMat = new THREE.MeshBasicMaterial({ map: contactShadowTexture(), transparent: true, opacity, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 });
+  return contactMat;
+}
+/** a flat soft shadow, `w` wide (x) and `l` long (z), centred under the object */
+export function contactShadow(w: number, l: number, y = 0.015) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), contactShadowMaterial());
+  m.scale.set(w, 1, l);
+  m.position.y = y;
+  m.renderOrder = 1;
+  m.userData.contactShadow = true;
+  return m;
+}
+
+/**
+ * Break up visible texture tiling: a low-frequency world-space noise gently brightens/darkens and warms/cools the
+ * surface every few metres, so a repeated photo tile no longer reads as a grid. `scale` is the size of a patch in
+ * metres, `strength` how far brightness swings (0.15 = ±15 %).
+ */
+export function macroVariation<T extends THREE.Material>(mat: T, scale = 9, strength = 0.16, tint = 0.05): T {
+  const prev = mat.onBeforeCompile;
+  mat.onBeforeCompile = (sh, r) => {
+    prev?.call(mat, sh, r);
+    sh.uniforms.uMacro = { value: new THREE.Vector3(1 / scale, strength, tint) };
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vMacroW;')
+      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvMacroW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec3 vMacroW;
+uniform vec3 uMacro;
+float mHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float mNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mHash(i), mHash(i + vec2(1, 0)), f.x), mix(mHash(i + vec2(0, 1)), mHash(i + vec2(1, 1)), f.x), f.y); }`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+{
+  vec2 mp = (vMacroW.xz + vMacroW.y * 0.37) * uMacro.x;
+  float n = mNoise(mp) * 0.62 + mNoise(mp * 2.7 + 13.1) * 0.38;
+  float t = mNoise(mp * 0.6 + 41.7);
+  diffuseColor.rgb *= 1.0 + (n - 0.5) * 2.0 * uMacro.y;
+  diffuseColor.rgb *= mix(vec3(1.0 - uMacro.z, 1.0, 1.0 + uMacro.z), vec3(1.0 + uMacro.z, 1.0, 1.0 - uMacro.z * 1.5), t);
+}`
+      );
+  };
+  const key = mat.customProgramCacheKey?.bind(mat);
+  mat.customProgramCacheKey = () => (key ? key() : '') + '|macro';
+  return mat;
+}

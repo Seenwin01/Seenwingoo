@@ -11,6 +11,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { CollisionGrid } from './cityGeometry';
 import type { Town } from './plaza';
 import { buildModel } from './vehicles';
+import { contactShadowMaterial } from './realism';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
@@ -48,6 +49,8 @@ export function buildProps(town: Town, grid: CollisionGrid, centre: THREE.Vector
   let seed = 90210;
   const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
   const hits: Array<[number, number, number]> = [];
+  /** soft contact shadows: x, z, y, width, length, yaw */
+  const blobs: Array<[number, number, number, number, number, number]> = [];
   const taken: Array<[number, number]> = [];
   const free = (x: number, z: number, r: number) => !taken.some(([tx, tz]) => Math.hypot(tx - x, tz - z) < r) && !avoid(x, z) && !grid.blocked(x, z, 0.2);
   const fronts = town.shopFronts.filter((f) => Math.hypot(f.x - centre.x, f.z - centre.y) < 170).sort((a, b) => Math.hypot(a.x - centre.x, a.z - centre.y) - Math.hypot(b.x - centre.x, b.z - centre.y));
@@ -88,6 +91,7 @@ export function buildProps(town: Town, grid: CollisionGrid, centre: THREE.Vector
       m.group.rotation.y = Math.atan2(-f.nx, -f.nz) + (rnd() - 0.5) * 0.25;
       m.group.rotation.z = -0.08; // leaning on the side stand
       mergeByMaterial(m.group, buckets);
+      blobs.push([x, z, ground(x, z), 0.75, 2.1, m.group.rotation.y]);
       taken.push([x, z]);
       hits.push([x, z, 0.5]);
       if (stats.bikeAt.length < 6) stats.bikeAt.push([Math.round(x), Math.round(z), Math.round(f.nx * 100) / 100, Math.round(f.nz * 100) / 100]);
@@ -117,6 +121,7 @@ export function buildProps(town: Town, grid: CollisionGrid, centre: THREE.Vector
     // food on show in the case
     for (let i = 0; i < 4; i++) put('vc', SPH, kx + ax * (i - 1.5) * 0.28, gy + 1.0, kz + az * (i - 1.5) * 0.28, 0, i % 2 ? '#e8c27a' : '#f2e6c8', 0.18, 0.12, 0.18);
     hits.push([kx, kz, 0.9]);
+    blobs.push([kx, kz, gy, 1.8, 1.1, yaw]);
     // two folding tables with stools
     for (const tside of [0.6, 2.4]) {
       const tx = cx + ax * tside, tz = cz + az * tside;
@@ -131,6 +136,7 @@ export function buildProps(town: Town, grid: CollisionGrid, centre: THREE.Vector
         if (s % 2 === 0) seats.push({ x: sx, z: sz, y: gy, yaw: Math.atan2(tx - sx, tz - sz) });
       }
       hits.push([tx, tz, 0.55]);
+      blobs.push([tx, tz, gy, 2.0, 2.0, 0]);
       taken.push([tx, tz]);
     }
     taken.push([kx, kz], [cx, cz]);
@@ -151,6 +157,7 @@ export function buildProps(town: Town, grid: CollisionGrid, centre: THREE.Vector
         put('vc', BOX, x, gy + 1.0, z, yaw, '#256630', 0.62, 0.06, 0.74);
         put('vc', CYL, x + f.nx * -0.3, gy + 0.1, z + f.nz * -0.3, yaw, '#1a1a1a', 0.2, 0.2, 0.2);
         hits.push([x, z, 0.45]); taken.push([x, z]);
+        blobs.push([x, z, gy, 0.95, 1.05, yaw]);
         binAt.push([x, z]); stats.bins++;
       }
     }
@@ -162,6 +169,7 @@ export function buildProps(town: Town, grid: CollisionGrid, centre: THREE.Vector
         put('vc', CYL, x, gy + 0.22, z, 0, '#a5532e', 0.42, 0.44, 0.42);
         put('vc', SPH, x, gy + 0.7, z, 0, ['#3f7a34', '#2f6b2a', '#5a8a3a'][Math.floor(rnd() * 3)], 0.75, 0.7 + rnd() * 0.4, 0.75);
         hits.push([x, z, 0.3]); taken.push([x, z]);
+        blobs.push([x, z, gy, 0.75, 0.75, 0]);
         stats.plants++;
       }
     }
@@ -199,6 +207,15 @@ export function buildProps(town: Town, grid: CollisionGrid, centre: THREE.Vector
     shutters.receiveShadow = high;
     shutters.userData.noTile = true;
     group.add(shutters);
+  }
+
+  // ---- contact shadows (one merged mesh) ------------------------------------------------------------
+  if (blobs.length) {
+    const geos = blobs.map(([x, z, y, w, l, yaw]) => new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).scale(w, 1, l).rotateY(yaw).translate(x, y + 0.02, z));
+    const sm = new THREE.Mesh(mergeGeometries(geos), contactShadowMaterial());
+    sm.renderOrder = 1;
+    sm.userData.noTile = true;
+    group.add(sm);
   }
 
   // ---- merge everything static ---------------------------------------------------------------------

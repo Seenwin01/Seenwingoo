@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 
 /*
@@ -229,6 +230,88 @@ function crownGeometry(seed: number): THREE.BufferGeometry {
   return out;
 }
 
+/** a cluster of leaves painted on a transparent card: overlapping cards read as a real, see-through crown */
+function leafTexture(seed: number) {
+  const N = 256;
+  const c = document.createElement('canvas');
+  c.width = c.height = N;
+  const g = c.getContext('2d')!;
+  let s = seed;
+  const r = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 170; i++) {
+    // leaves fill a round cluster, denser towards the middle, a few strays at the edge
+    const a = r() * Math.PI * 2, d = Math.pow(r(), 0.7) * N * 0.46;
+    const x = N / 2 + Math.cos(a) * d, y = N / 2 + Math.sin(a) * d * 0.92;
+    const L = 10 + r() * 12, W = L * (0.38 + r() * 0.2);
+    const shade = 0.55 + r() * 0.45;
+    // olive to fresh green, a few yellowing leaves
+    const yellow = r() < 0.08 ? 45 : 0;
+    const gr = Math.round(88 + 70 * shade), rr = Math.round(52 + 38 * shade + yellow), bb = Math.round(26 + 28 * shade);
+    g.save();
+    g.translate(x, y);
+    g.rotate(a + Math.PI / 2 + (r() - 0.5) * 1.2);
+    g.fillStyle = `rgb(${rr},${gr},${bb})`;
+    g.beginPath(); g.ellipse(0, 0, W / 2, L / 2, 0, 0, Math.PI * 2); g.fill();
+    // midrib highlight
+    g.strokeStyle = `rgba(210,235,160,${0.25 * shade})`; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(0, -L / 2); g.lineTo(0, L / 2); g.stroke();
+    g.restore();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+/** crown of leaf cards around an ellipsoid; normals point out from the centre so light falls softly, like foliage */
+function leafCrown(seed: number, cards: number): THREE.BufferGeometry {
+  let s = seed;
+  const r = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  const pos: number[] = [], nrm: number[] = [], uv: number[] = [], col: number[] = [];
+  const up = new THREE.Vector3(0, 1, 0);
+  // the crown is a few irregular clumps, spread wider than tall, with gaps between them
+  const lobes: THREE.Vector3[] = [];
+  const nl = 4 + Math.floor(r() * 3);
+  for (let i = 0; i < nl; i++) {
+    const a = (i / nl) * Math.PI * 2 + r() * 0.8, d = i === 0 ? 0 : 0.45 + r() * 0.35;
+    lobes.push(new THREE.Vector3(Math.cos(a) * d * 1.15, (r() - 0.35) * 0.45, Math.sin(a) * d * 1.15));
+  }
+  for (let i = 0; i < cards; i++) {
+    const lobe = lobes[i % nl];
+    const lr = 0.42 + ((i * 7) % 5) * 0.05;
+    const u = r() * 2 - 1, th = r() * Math.PI * 2;
+    const sq = Math.sqrt(1 - u * u);
+    const rad = (0.6 + r() * 0.4) * lr;
+    const c = new THREE.Vector3(Math.cos(th) * sq * rad, u * rad * (u < 0 ? 0.55 : 0.8), Math.sin(th) * sq * rad).add(lobe);
+    const out = c.clone().normalize();
+    // card faces outwards, tilted randomly
+    const t1 = new THREE.Vector3().crossVectors(out, up).normalize();
+    if (t1.lengthSq() < 0.01) t1.set(1, 0, 0);
+    const t2 = new THREE.Vector3().crossVectors(out, t1).normalize();
+    const rot = r() * Math.PI * 2;
+    const a = t1.clone().multiplyScalar(Math.cos(rot)).addScaledVector(t2, Math.sin(rot));
+    const b = t1.clone().multiplyScalar(-Math.sin(rot)).addScaledVector(t2, Math.cos(rot));
+    const size = 0.38 + r() * 0.28;
+    const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => c.clone().addScaledVector(a, x * size).addScaledVector(b, y * size));
+    // inner leaves darker (self-shadowing), top leaves catch the sky
+    const lit = 0.55 + 0.45 * Math.max(0, out.y * 0.5 + 0.5) * Math.min(1, rad + 0.2);
+    for (const k of [0, 1, 2, 0, 2, 3]) {
+      const p = corners[k];
+      pos.push(p.x, p.y, p.z);
+      const n = p.clone().normalize();
+      nrm.push(n.x, n.y, n.z);
+      uv.push(k === 1 || k === 2 ? 1 : 0, k >= 2 ? 1 : 0);
+      col.push(lit, lit, lit);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return g;
+}
+
 /** wind shared by all swaying foliage (main loop advances time; rain makes it gustier) */
 export const WIND = { time: { value: 0 }, strength: { value: 1 } };
 
@@ -238,7 +321,8 @@ export function buildTrees(points: Array<[number, number, number]>, high: boolea
   const trunkGeo = new THREE.CylinderGeometry(0.16, 0.26, 1, 7);
   trunkGeo.translate(0, 0.5, 0);
   const trunkMat = new THREE.MeshStandardMaterial({ color: '#5b4636', roughness: 0.95 });
-  const crownMat = new THREE.MeshStandardMaterial({ vertexColors: true, color: '#4f7a34', roughness: 0.9, flatShading: true });
+  // see-through leaf cards (alpha-tested so they sort and cast dappled shadows correctly)
+  const crownMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: leafTexture(11), alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.82, color: '#d8e6c8' });
   // crowns sway in the breeze: whole crown leans, leaves flutter; each tree has its own phase
   crownMat.onBeforeCompile = (sh) => {
     sh.uniforms.uWindT = WIND.time;
@@ -259,8 +343,17 @@ export function buildTrees(points: Array<[number, number, number]>, high: boolea
       transformed.z += (sway * 0.6 * up + flutter) * uWindK;`
     );
   };
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, points.length);
-  const crowns = new THREE.InstancedMesh(crownGeometry(7), crownMat, points.length);
+  // trunk with a few limbs reaching into the crown
+  const limbs: THREE.BufferGeometry[] = [trunkGeo];
+  for (let k = 0; k < 4; k++) {
+    const a = k * 1.7 + 0.4;
+    const limb = new THREE.CylinderGeometry(0.05, 0.1, 0.55, 5).translate(0, 0.27, 0);
+    limb.rotateZ(0.7 + (k % 2) * 0.2).rotateY(a).translate(0, 0.85 + k * 0.04, 0);
+    limbs.push(limb);
+  }
+  const trunkAll = mergeGeometries(limbs.map((g) => (g.index ? g.toNonIndexed() : g)));
+  const trunks = new THREE.InstancedMesh(trunkAll, trunkMat, points.length);
+  const crowns = new THREE.InstancedMesh(leafCrown(7, high ? 120 : 70), crownMat, points.length);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3();
   const tint = new THREE.Color();
   points.forEach(([x, z, size], i) => {
