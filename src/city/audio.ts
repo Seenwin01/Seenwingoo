@@ -230,6 +230,33 @@ export class CitySound {
     o.start(t); o.stop(t + 0.2);
   }
 
+  /** a big Lanna drum (กลองสะบัดชัย): deep boom + skin slap */
+  drum(strength = 1, pan = 0) {
+    if (!this.ctx) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const out = ctx.createStereoPanner(); out.pan.value = pan; out.connect(this.master);
+    const o = ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(95, t); o.frequency.exponentialRampToValueAtTime(48, t + 0.35);
+    const g = ctx.createGain(); this.env(g, t, 0.5 * strength, 0.004, 0.6);
+    o.connect(g).connect(out); o.start(t); o.stop(t + 0.7);
+    const n = ctx.createBufferSource(); const buf = ctx.createBuffer(1, ctx.sampleRate * 0.12, ctx.sampleRate);
+    const d = buf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length) ** 3;
+    n.buffer = buf;
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 700; bp.Q.value = 0.8;
+    const g2 = ctx.createGain(); g2.gain.value = 0.25 * strength;
+    n.connect(bp).connect(g2).connect(out); n.start(t);
+  }
+
+  /** a rattan takraw ball being kicked: short hollow knock */
+  kick(strength = 1) {
+    if (!this.ctx) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const o = ctx.createOscillator(); o.type = 'triangle';
+    o.frequency.setValueAtTime(420, t); o.frequency.exponentialRampToValueAtTime(180, t + 0.06);
+    const g = ctx.createGain(); this.env(g, t, 0.16 * Math.min(1.5, strength), 0.002, 0.08);
+    o.connect(g).connect(this.master); o.start(t); o.stop(t + 0.12);
+  }
+
   /** market murmur: many voices far and near (filtered noise with a slow, uneven swell) */
   private murmur: GainNode | null = null;
   setCrowd(level: number) {

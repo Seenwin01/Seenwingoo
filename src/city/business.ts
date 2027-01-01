@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { CityData } from './cityGeometry';
 import type { Town } from './plaza';
-import { advance, BIZ, HOURS, initState, nowHour, type EconState, type Plot, type Purse, type Shop, type World } from './economy';
+import { advance, BIZ, HOURS, initState, nowHour, topUpRivals, type EconState, type Plot, type Purse, type Shop, type World } from './economy';
 
 const KEY = 'city_biz';
 const PLOT_R = 170; // plots within this distance of the gate
@@ -52,7 +52,8 @@ export function makePlots(town: Town, data: CityData, centre: THREE.Vector2, avo
     if (/ราชดำเนิน|ท่าแพ/.test(name)) t += 0.15;
     if (town.inPlaza(f.x + f.nx * 4, f.z + f.nz * 4)) t += 0.15;
     t = Math.max(0.15, Math.min(1, t));
-    out.push({ id: out.length + 1, x: f.x, z: f.z, nx: f.nx, nz: f.nz, traffic: Math.round(t * 100) / 100, street: name });
+    // a stable id from the position: the same bay keeps its id when other plots change
+    out.push({ id: Math.round(f.x) * 10007 + Math.round(f.z), x: f.x, z: f.z, nx: f.nx, nz: f.nz, traffic: Math.round(t * 100) / 100, street: name });
   }
   return out;
 }
@@ -154,6 +155,17 @@ function frontProps(s: Shop): { geo: THREE.BufferGeometry; solids: Array<[number
   return { geo: mergeGeometries(g.map(strip)), solids };
 }
 
+/** where the shopkeeper stands, clear of the tables, carts and racks frontProps puts out (shop-local x, z) */
+function keeperLocal(s: Shop): [number, number] {
+  switch (s.type) {
+    case 'cafe': return s.level >= 2 ? [0, 0.45] : [-0.3, 0.45];
+    case 'noodle': return s.level >= 2 ? [-0.68, 0.6] : [-0.6, 0.75];
+    case 'souvenir': return [0, 0.5];
+    case 'massage': return [0, 0.6];
+    default: return [0.5, 0.5];
+  }
+}
+
 export class Business {
   readonly group = new THREE.Group();
   readonly plots: Plot[];
@@ -179,6 +191,8 @@ export class Business {
     const fits = saved && saved.shops.every((s) => this.plotMap.has(s.plot));
     this.st = fits ? saved! : initState(this.plots);
     if (fits) {
+      // older saves: bring the rival shops up to the full set
+      topUpRivals(this.st, this.plots.slice().sort((a, b) => b.traffic - a.traffic).filter((_, i) => i % 3 !== 0));
       const now = nowHour();
       if (now > this.st.hour) {
         const r = advance(this.st, this.plotMap, now, { rain: 0, market: false }, purse, true);
@@ -210,6 +224,21 @@ export class Business {
     const s = this.shopAt(p.id);
     if (!s || !this.isOpen(s)) return null;
     return { nx: p.nx, nz: p.nz, chance: Math.min(0.8, 0.25 + s.rep * 0.5), mine: s.owner === 'me', x: p.x, z: p.z };
+  }
+
+  /** where shopkeepers stand: beside the door of each open business */
+  keeperSpots() {
+    const out: Array<{ x: number; z: number; nx: number; nz: number; id: number }> = [];
+    const hod = ((nowHour() % 24) + 24) % 24;
+    for (const s of this.st.shops) {
+      const p = this.plotMap.get(s.plot);
+      if (!p || !this.isOpen(s, hod)) continue;
+      // a free spot among the things out front (shop-local: x along the wall, z out from it)
+      const [lx, lz] = keeperLocal(s);
+      const wx = p.x - p.nx * 1.3, wz = p.z - p.nz * 1.3;
+      out.push({ x: wx + lx * p.nz + lz * p.nx, z: wz - lx * p.nx + lz * p.nz, nx: p.nx, nz: p.nz, id: s.id });
+    }
+    return out;
   }
 
   hit(x: number, z: number, r: number) {

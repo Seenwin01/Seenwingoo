@@ -113,7 +113,12 @@ export interface EconState {
   earned: number;
 }
 
-export const RIVALS = ['ป้าศรีนวล', 'ลุงคำแสง', 'พี่นิดหน่อย', 'เฮียเส็ง', 'แม่อุ๊ย บัวคำ', 'น้องมิ้นท์', 'คุณต้นกล้า'];
+/** the town's fictional business people: with the player, the 20 names on the rich list */
+export const RIVALS = [
+  'ป้าศรีนวล', 'ลุงคำแสง', 'พี่นิดหน่อย', 'เฮียเส็ง', 'แม่อุ๊ย บัวคำ', 'น้องมิ้นท์', 'คุณต้นกล้า', 'อาจารย์ทองดี', 'เจ๊หมวย', 'พ่อหลวงอินทร์',
+  'คุณแพรวา', 'ลุงจันทร์แก้ว', 'พี่โอ๊ต', 'คุณยายบุญมา', 'เสี่ยวิชัย', 'น้องฟ้าใส', 'ป้าคำปุ่น', 'คุณภูผา', 'พี่แก้วตา',
+];
+export const RIVAL_SHOPS = 20;
 const SHOP_NAMES: Record<BizType, string[]> = {
   cafe: ['กาแฟดอย', 'ม่อนกาแฟ', 'กาแฟลานนา', 'บ้านกาแฟ', 'กาแฟเมืองเก่า'],
   noodle: ['ก๋วยเตี๋ยวเรือ', 'เตี๋ยวต้มยำ', 'ข้าวซอยบ้านนา', 'ก๋วยเตี๋ยวไก่ตุ๋น', 'เส้นเล็กน้ำใส'],
@@ -145,19 +150,32 @@ export function newShop(st: EconState, plot: Plot, type: BizType, owner: string,
 /** fresh state: a handful of rival businesses already trading on good plots */
 export function initState(plots: Plot[]): EconState {
   const st: EconState = { v: 1, hour: nowHour(), granted: false, nextId: 1, shops: [], offers: [], rivals: {}, log: [], earned: 0 };
-  RIVALS.forEach((r, i) => (st.rivals[r] = 15_000 + Math.round(rnd(i + 5) * 40_000)));
   const byTraffic = plots.slice().sort((a, b) => b.traffic - a.traffic);
   // skip the very best plots so the player can still grab a prime spot
-  const pool = byTraffic.filter((_, i) => i % 3 === 1).slice(0, 12);
-  pool.forEach((p, i) => {
+  const pool = byTraffic.filter((_, i) => i % 3 !== 0);
+  topUpRivals(st, pool);
+  return st;
+}
+
+/** every rival trades at least one shop, RIVAL_SHOPS rival shops in all (also tops up older saves) */
+export function topUpRivals(st: EconState, plots: Plot[]) {
+  RIVALS.forEach((r, i) => { if (st.rivals[r] === undefined) st.rivals[r] = 15_000 + Math.round(rnd(i + 5) * 40_000); });
+  const used = new Set(st.shops.map((s) => s.plot));
+  const free = plots.filter((p) => !used.has(p.id));
+  let i = st.shops.filter((s) => s.owner !== 'me').length;
+  let added = 0;
+  while (st.shops.filter((s) => s.owner !== 'me').length < RIVAL_SHOPS && free.length) {
+    const p = free.shift()!;
+    const owner = RIVALS.find((r) => !st.shops.some((s) => s.owner === r)) ?? RIVALS[i % RIVALS.length];
     const t = BIZ_TYPES[i % BIZ_TYPES.length];
-    const s = newShop(st, p, t, RIVALS[i % RIVALS.length], rnd(i) < 0.5);
+    const s = newShop(st, p, t, owner, rnd(i) < 0.5);
     s.rep = 0.45 + rnd(i + 9) * 0.35;
     s.level = 1 + (rnd(i + 3) < 0.3 ? 1 : 0);
     s.days = Array.from({ length: 3 }, (_, k) => Math.round(profitGuess(s, p) * (0.8 + rnd(i * 7 + k) * 0.4)));
     if (i % 3 === 0) s.ask = Math.round(valuation(s, p) * (1.1 + rnd(i + 1) * 0.2) / 100) * 100;
-  });
-  return st;
+    i++; added++;
+  }
+  return added;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -10,6 +10,7 @@ import { CitySound } from './audio';
 import { buildMarket, marketDefaultOn, type Market } from './market';
 import { MarketUI } from './marketUi';
 import { Business } from './business';
+import { buildPark, type Park } from './activity';
 import { BusinessUI } from './businessUi';
 import { wallet } from './wallet';
 import { tileStatic } from './tiles';
@@ -435,11 +436,13 @@ let setPuddles: (k: number) => void = () => {};
 let beepT = 0;
 let marketUi: MarketUI | null = null;
 let business: Business | null = null;
+let park: Park | null = null;
+let nearDrum = false;
 let bizUi: BusinessUI | null = null;
 let nearPlot: ReturnType<Business['nearest']> = null;
 let visitSoundT = 0;
 /** solid for the cat: buildings, walls, trees, poles, water — and people */
-const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r) || !!props?.hit(x, z, r) || !!business?.hit(x, z, r));
+const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r) || !!props?.hit(x, z, r) || !!business?.hit(x, z, r) || !!park?.hit(x, z, r));
 const cat = new Cat();
 scene.add(cat.root);
 let city: BuiltCity | null = null;
@@ -450,6 +453,7 @@ let nearKiosk: Kiosk | null = null;
 
 function tryEnter() {
   if (nearKiosk) location.href = '/';
+  else if (nearDrum && park) { park.beat(); sound.drum(1); bizUi?.toast('🥁 ตึง! ตึง! กลองสะบัดชัย', 1.4); }
   else if (marketUi?.near && !marketUi.open) marketUi.openNear();
   else if (nearPlot && bizUi) bizUi.openPlot(nearPlot);
 }
@@ -820,6 +824,12 @@ function tick() {
     if (d < 2.6) nearKiosk = k;
   }
   const prompt = $('prompt');
+  // activity park: the takraw ball, lanterns at night, the drum within reach
+  if (park) {
+    park.update(dt, p);
+    park.setNight(atmos.night);
+    nearDrum = !nearKiosk && Math.hypot(park.drum.x - p.x, park.drum.y - p.z) < 1.7;
+  }
   // business game: run any game hours that passed, the shop front the cat stands at
   if (business && bizUi) {
     business.update({ rain: atmos.rainAmt, market: !!market });
@@ -835,6 +845,10 @@ function tick() {
   if (nearKiosk) {
     $('promptText').innerHTML = `<b>${nearKiosk.label}</b><br>${isTouch ? 'แตะปุ่มเพื่อเข้าเล่น' : 'กด E หรือคลิกปุ่มเพื่อเข้าเล่น'}`;
     $('enterBtn').textContent = 'เข้าเล่น';
+    prompt.style.display = 'block';
+  } else if (nearDrum) {
+    $('promptText').innerHTML = `<b>🥁 กลองสะบัดชัย</b><br>${isTouch ? 'แตะปุ่มเพื่อตีกลอง' : 'กด E หรือคลิกปุ่มเพื่อตีกลอง'}`;
+    $('enterBtn').textContent = 'ตีกลอง';
     prompt.style.display = 'block';
   } else if (marketUi?.near && !marketUi.open) {
     const st = marketUi.near;
@@ -932,11 +946,6 @@ async function start() {
     [2, 'มินิเกม 3D', '#1d4ed8'],
     [3, 'เล่นออนไลน์', '#047857'],
   ];
-  for (const [i, label, color] of kioskDefs) {
-    const ang = Math.PI / 4 + (i * Math.PI) / 2;
-    const k = findFree(spawn.x + Math.cos(ang) * 7, spawn.y + Math.sin(ang) * 7);
-    addKiosk(k.x, k.y, label, color);
-  }
 
   // gate plaza, shop fronts, power poles + cables, pigeons
   town = dressTown(data, city, grid, quality === 'high', photo, new THREE.Vector2(spawn.x, spawn.y));
@@ -948,6 +957,27 @@ async function start() {
   setPuddles = streets.setWet;
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityStreets = { ...streets.stats, ground: streets.ground };
   mark('streets');
+  // activity park on the lawn beside the gate plaza: the board-game tables, a sala, benches, lanterns, takraw, a drum
+  park = buildPark(grid, streets.ground, (x, z) => !!town?.inPlaza(x, z), new THREE.Vector2(spawn.x, spawn.y), town.plaza, quality === 'high');
+  if (park) {
+    const pk = park;
+    scene.add(pk.group);
+    groundAt = (x, z) => pk.ground(x, z) ?? streets.ground(x, z);
+    pk.onKick = (k) => sound.kick(k);
+    pk.onGoal = (n) => { sound.fanfare(); bizUi?.toast(`⚽ เข้าประตู! (${n} ลูก)`, 2); };
+    const sign = textSprite('🎲 ลานกิจกรรม', { size: 36, fg: '#ffffff', bg: '#7a3b1c' });
+    sign.userData.ratio = sign.scale.x / sign.scale.y;
+    sign.position.set(pk.arch.x, pk.arch.y + 1.6, pk.arch.z);
+    uiScene.add(sign);
+    labels.push({ sprite: sign, pos: sign.position });
+    if (DEBUG) (window as unknown as Record<string, unknown>).__cityPark = { centre: [pk.centre.x, pk.centre.y], tables: pk.tables.map((t) => [t.x, t.y]), drum: [pk.drum.x, pk.drum.y], stats: pk.stats };
+  }
+  kioskDefs.forEach(([i, label, color]) => {
+    if (park) { const t = park.tables[i]; addKiosk(t.x, t.y, label, color); return; }
+    const ang = Math.PI / 4 + (i * Math.PI) / 2;
+    const k = findFree(spawn.x + Math.cos(ang) * 7, spawn.y + Math.sin(ang) * 7);
+    addKiosk(k.x, k.y, label, color);
+  });
   scene.add(town.group);
   atmos.setTown(town, [city.group, town.group]);
   // people on the pavements
@@ -978,6 +1008,7 @@ async function start() {
   scene.add(props.group);
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityProps = props.stats;
   crowd.addDiners(props.seats, quality === 'high');
+  if (park) crowd.addDiners(park.seats, quality === 'high', quality === 'high' ? 10 : 6, 8600);
   // business game: rentable shophouse bays, signs of every business, customers from the crowd
   {
     const centre = town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y);
@@ -988,6 +1019,8 @@ async function start() {
     scene.add(business.group);
     bizUi = new BusinessUI(business, sound);
     crowd.pull = (x, z) => business!.pull(x, z);
+    crowd.keeperSpots = () => business!.keeperSpots();
+    crowd.addKeepers(quality === 'high' ? 10 : 6, quality === 'high');
     crowd.onVisit = (x, z, mine) => {
       if (!mine || visitSoundT > 0) return;
       const d = Math.hypot(x - cat.root.position.x, z - cat.root.position.z);
@@ -1045,7 +1078,7 @@ async function start() {
 
   mark('tiles');
   // trees (kept clear of the spawn point, the game tables and the open plaza)
-  const spots = treeSpots(data, grid, [[spawn.x, spawn.y, 13], ...(town.plaza ? [town.plaza] : []), ...(market ? market.keepClear : [])]);
+  const spots = treeSpots(data, grid, [[spawn.x, spawn.y, 13], ...(town.plaza ? [town.plaza] : []), ...(market ? market.keepClear : []), ...(park ? [[park.centre.x, park.centre.y, 17] as [number, number, number]] : [])]);
   grid.addTrees(spots);
   scene.add(buildTrees(spots, quality === 'high'));
 

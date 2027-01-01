@@ -743,16 +743,52 @@ export class Crowd {
 
   /** people eating at the street-food tables (fixed seats, animated when the player is near) */
   private diners: Array<{ p: Person; x: number; z: number; y: number; yaw: number }> = [];
-  addDiners(seats: Array<{ x: number; z: number; y: number; yaw: number }>, high: boolean) {
+  addDiners(seats: Array<{ x: number; z: number; y: number; yaw: number }>, high: boolean, max = high ? 8 : 4, seed = 8000) {
     const mat = this.agents[0]?.p.mesh.material as THREE.Material | undefined;
     if (!mat) return;
-    for (const [i, st] of seats.slice(0, high ? 8 : 4).entries()) {
-      const person = new Person(8000 + i * 37, mat, high, i % 3 === 2 ? 'tourist' : 'local');
+    for (const [i, st] of seats.slice(0, max).entries()) {
+      const person = new Person(seed + i * 37, mat, high, i % 3 === 2 ? 'tourist' : 'local');
       person.root.position.set(st.x, st.y, st.z);
       person.root.rotation.y = st.yaw;
       this.group.add(person.root);
       person.update(0.016, 0, 'sit', null, false);
       this.diners.push({ p: person, ...st });
+    }
+  }
+
+  /** shopkeepers: stand beside the door of the open businesses nearest the player (set by the business game) */
+  keeperSpots: (() => Array<{ x: number; z: number; nx: number; nz: number; id: number }>) | null = null;
+  private keepers: Array<{ p: Person; spot: { x: number; z: number; nx: number; nz: number; id: number } | null }> = [];
+  private keeperTimer = 0;
+  addKeepers(n: number, high: boolean) {
+    const mat = this.agents[0]?.p.mesh.material as THREE.Material | undefined;
+    if (!mat) return;
+    for (let i = 0; i < n; i++) {
+      const person = new Person(9100 + i * 53, mat, high, 'local');
+      person.root.visible = false;
+      this.group.add(person.root);
+      this.keepers.push({ p: person, spot: null });
+    }
+  }
+  private updateKeepers(dt: number, cat: THREE.Vector3) {
+    if (!this.keepers.length || !this.keeperSpots) return;
+    this.keeperTimer -= dt;
+    if (this.keeperTimer <= 0) {
+      this.keeperTimer = 1;
+      const near = this.keeperSpots().map((sp) => ({ sp, d: Math.hypot(sp.x - cat.x, sp.z - cat.z) })).filter((e) => e.d < 45).sort((a, b) => a.d - b.d).slice(0, this.keepers.length);
+      const want = new Map(near.map((e) => [e.sp.id, e.sp]));
+      // keep people where they are if their shop is still wanted; hand the rest new shops
+      for (const k of this.keepers) if (k.spot && want.has(k.spot.id)) { k.spot = want.get(k.spot.id)!; want.delete(k.spot.id); } else k.spot = null;
+      for (const k of this.keepers) if (!k.spot) { const nx = want.values().next(); if (nx.done) break; k.spot = nx.value; want.delete(nx.value.id); }
+    }
+    for (const k of this.keepers) {
+      k.p.root.visible = !!k.spot;
+      if (!k.spot) continue;
+      const g = this.ground ? this.ground(k.spot.x, k.spot.z) : 0;
+      k.p.root.position.set(k.spot.x, g, k.spot.z);
+      k.p.root.rotation.y = Math.atan2(k.spot.nx, k.spot.nz);
+      const d = Math.hypot(cat.x - k.spot.x, cat.z - k.spot.z);
+      k.p.update(dt, 0, 'idle', d < 5 ? cat : null, false);
     }
   }
 
@@ -799,6 +835,7 @@ export class Crowd {
     dt = Math.min(dt, 0.1);
     this.frame++;
     this.updateVendors(dt, cat);
+    this.updateKeepers(dt, cat);
     for (const d of this.diners) {
       const dd = Math.hypot(d.x - cat.x, d.z - cat.z);
       if (dd < 60 && (dd < 25 || this.frame % 3 === 0)) d.p.update(dd < 25 ? dt : dt * 3, 0, 'sit', dd < 3 ? cat : null, false);
