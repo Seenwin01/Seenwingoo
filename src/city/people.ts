@@ -52,10 +52,10 @@ interface Look {
 const C = (h: string) => new THREE.Color(h);
 const pick = <T,>(arr: T[], r: number) => arr[Math.floor(r * arr.length) % arr.length];
 
-function makeLook(seed: number): Look {
+function makeLook(seed: number, forceRole?: Role): Look {
   const r = (k: number) => hash(seed * 1.37 + k, seed * 0.71 - k * 3.1);
   const roleR = r(1);
-  const role: Role = roleR < 0.08 ? 'monk' : roleR < 0.55 ? 'tourist' : 'local';
+  const role: Role = forceRole ?? (roleR < 0.08 ? 'monk' : roleR < 0.55 ? 'tourist' : 'local');
   const female = role !== 'monk' && r(2) < 0.5;
   const thaiSkin = ['#e6bf9c', '#d9a882', '#c99770', '#b57f59', '#e9c9a9', '#a87250'];
   const anySkin = [...thaiSkin, '#f3d8c4', '#f0cdb3', '#8a5a3c', '#6b4430', '#e8b896'];
@@ -166,8 +166,8 @@ export class Person {
   readonly phone: THREE.Mesh;
   private k: number;
 
-  constructor(seed: number, mat: THREE.Material, high: boolean) {
-    const L = makeLook(seed);
+  constructor(seed: number, mat: THREE.Material, high: boolean, role?: Role) {
+    const L = makeLook(seed, role);
     this.look = L;
     this.k = L.height / 1.7;
     this.root.add(this.rig);
@@ -493,7 +493,7 @@ function offsetLine(line: number[], off: number): number[] {
   return out;
 }
 
-function buildPaths(data: CityData, grid: CollisionGrid, centre: THREE.Vector2, town: Town | null): Path[] {
+function buildPaths(data: CityData, grid: CollisionGrid, centre: THREE.Vector2, town: Town | null, market?: CrowdMarket): Path[] {
   const paths: Path[] = [];
   const ok = (x: number, z: number) => Math.hypot(x - centre.x, z - centre.y) < 240 && !grid.blocked(x, z, 0.4) && !grid.inWater(x, z);
   const add = (line: number[]) => {
@@ -514,8 +514,16 @@ function buildPaths(data: CityData, grid: CollisionGrid, centre: THREE.Vector2, 
     if (kind === 2) add(d);
     else for (const side of [1, -1]) add(offsetLine(d, side * (width / 2 + 1.1)));
   }
-  // loops around and across the gate plaza
-  if (town?.plaza) {
+  // market aisles (the closed street is longer than the usual walking radius)
+  if (market) for (const l of market.aisles) {
+    const d = densify(l, 2.5);
+    let run: number[] = [];
+    const flush = () => { if (run.length >= 6) paths.push({ x: Float32Array.from(run.filter((_, i) => i % 2 === 0)), z: Float32Array.from(run.filter((_, i) => i % 2 === 1)) }); run = []; };
+    for (let i = 0; i < d.length; i += 2) { if (!grid.blocked(d[i], d[i + 1], 0.3) && !market.hit(d[i], d[i + 1], 0.3)) run.push(d[i], d[i + 1]); else flush(); }
+    flush();
+  }
+  // loops around and across the gate plaza (the market fills it with stalls instead)
+  if (town?.plaza && !market) {
     const [cx, cz, r] = town.plaza;
     for (const rr of [r * 0.45, r * 0.75]) {
       const loop: number[] = [];
@@ -535,18 +543,27 @@ interface Agent {
   pos: THREE.Vector3;
 }
 
+/** what the crowd needs from the Sunday market */
+export interface CrowdMarket {
+  aisles: number[][];
+  stalls: Array<{ x: number; z: number; nx: number; nz: number; vx: number; vz: number; fx: number; fz: number }>;
+  hit(x: number, z: number, r: number): boolean;
+}
+
 export class Crowd {
   readonly group = new THREE.Group();
   private agents: Agent[] = [];
+  private vendors: Array<{ p: Person; stall: number }> = [];
+  private vendorTimer = 0;
   private paths: Path[];
   private vertexCells = new Map<string, Array<[number, number]>>();
   private shops: Town['shopFronts'];
   private frame = 0;
 
-  constructor(data: CityData, private grid: CollisionGrid, private town: Town | null, high: boolean, spawnAt: THREE.Vector2) {
+  constructor(data: CityData, private grid: CollisionGrid, private town: Town | null, high: boolean, spawnAt: THREE.Vector2, private market?: CrowdMarket) {
     const centre = town?.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : spawnAt.clone();
-    this.paths = buildPaths(data, grid, centre, town);
-    this.shops = town?.shopFronts ?? [];
+    this.paths = buildPaths(data, grid, centre, town, market);
+    this.shops = (town?.shopFronts ?? []).concat(market ? market.stalls.map((st) => ({ x: st.fx, z: st.fz, nx: st.nx, nz: st.nz })) : []);
     this.paths.forEach((pa, pi) => {
       for (let i = 0; i < pa.x.length; i++) {
         const key = Math.floor(pa.x[i] / 4) + ',' + Math.floor(pa.z[i] / 4);
@@ -567,7 +584,13 @@ export class Crowd {
     weave.wrapS = weave.wrapT = THREE.RepeatWrapping;
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, map: weave });
     mat.userData.noWet = true;
-    const N = high ? 36 : 18;
+    const N = market ? (high ? 48 : 22) : high ? 36 : 18;
+    if (market) for (let n = 0; n < (high ? 14 : 6); n++) {
+      const person = new Person(5000 + n * 31, mat, high, 'local');
+      person.root.visible = false;
+      this.group.add(person.root);
+      this.vendors.push({ p: person, stall: -1 });
+    }
     for (let n = 0; n < N; n++) {
       const person = new Person(1000 + n * 17 + Math.floor(Math.random() * 1000), mat, high);
       this.group.add(person.root);
@@ -629,6 +652,31 @@ export class Crowd {
     }
   }
 
+  /** vendors stand behind the stalls nearest the player (re-assigned every second) */
+  private updateVendors(dt: number, cat: THREE.Vector3) {
+    if (!this.market || !this.vendors.length) return;
+    const stalls = this.market.stalls;
+    this.vendorTimer -= dt;
+    if (this.vendorTimer <= 0) {
+      this.vendorTimer = 1;
+      const near = stalls.map((st, i) => [Math.hypot(st.x - cat.x, st.z - cat.z), i]).filter(([d]) => d < 50).sort((a, b) => a[0] - b[0]).slice(0, this.vendors.length).map(([, i]) => i);
+      const keep = new Set(near);
+      const free = this.vendors.filter((v) => !keep.has(v.stall));
+      const taken = new Set(this.vendors.map((v) => v.stall));
+      for (const i of near) if (!taken.has(i)) { const v = free.shift(); if (!v) break; v.stall = i; }
+      for (const v of free) v.stall = -1;
+    }
+    for (const v of this.vendors) {
+      const st = stalls[v.stall];
+      v.p.root.visible = !!st;
+      if (!st) continue;
+      v.p.root.position.set(st.vx, 0, st.vz);
+      v.p.root.rotation.y = Math.atan2(st.nx, st.nz);
+      const d = Math.hypot(cat.x - st.x, cat.z - st.z);
+      v.p.update(dt, 0, 'idle', d < 5 ? cat : null, false);
+    }
+  }
+
   hit(x: number, z: number, r: number): boolean {
     for (const a of this.agents) if (Math.hypot(a.pos.x - x, a.pos.z - z) < 0.3 + r) return true;
     return false;
@@ -639,13 +687,14 @@ export class Crowd {
   stats() {
     const m: Record<string, number> = {};
     for (const a of this.agents) m[a.mode] = (m[a.mode] ?? 0) + 1;
-    return { people: this.agents.length, paths: this.paths.length, modes: m, roles: this.agents.map((a) => a.p.look.role), pos: this.agents.map((a) => [Math.round(a.pos.x), Math.round(a.pos.z)]) };
+    return { vendors: this.vendors.filter((v) => v.stall >= 0).length, people: this.agents.length, paths: this.paths.length, modes: m, roles: this.agents.map((a) => a.p.look.role), pos: this.agents.map((a) => [Math.round(a.pos.x), Math.round(a.pos.z)]) };
   }
 
   update(dt: number, cat: THREE.Vector3, catSpeed: number, rain: number) {
     if (!this.agents.length || !(dt > 0) || !Number.isFinite(dt)) return;
     dt = Math.min(dt, 0.1);
     this.frame++;
+    this.updateVendors(dt, cat);
     const catV = new THREE.Vector2(cat.x, cat.z);
     const gate = this.town?.gate;
     for (const a of this.agents) {
@@ -682,7 +731,7 @@ export class Crowd {
         if (a.check <= 0 && a.mode === 'walk') {
           a.check = 1.2 + Math.random();
           const shop = this.shops.find((s) => Math.hypot(s.x - a.pos.x, s.z - a.pos.z) < 2.0);
-          if (shop && Math.random() < (umbrella ? 0.05 : 0.28)) { a.mode = 'browse'; a.timer = 3 + Math.random() * 5; a.face = Math.atan2(-shop.nx, -shop.nz); }
+          if (shop && Math.random() < (umbrella ? 0.05 : this.market ? 0.45 : 0.28)) { a.mode = 'browse'; a.timer = 3 + Math.random() * 5; a.face = Math.atan2(-shop.nx, -shop.nz); }
           else if (gate && this.town?.inPlaza(a.pos.x, a.pos.z) && !umbrella && Math.random() < 0.3) { a.mode = 'photo'; a.timer = 3.5 + Math.random() * 3; a.face = Math.atan2(gate.x - a.pos.x, gate.z - a.pos.z); }
           else if (Math.random() < 0.04) { a.mode = 'idle'; a.timer = 2 + Math.random() * 3; }
         }

@@ -200,6 +200,65 @@ export class CitySound {
     o.start(t); o.stop(t + 0.2);
   }
 
+  /** market murmur: many voices far and near (filtered noise with a slow, uneven swell) */
+  private murmur: GainNode | null = null;
+  setCrowd(level: number) {
+    if (!this.ctx) return;
+    const ctx = this.ctx;
+    if (!this.murmur) {
+      const src = this.loopNoise();
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 520; bp.Q.value = 0.9;
+      const bp2 = ctx.createBiquadFilter(); bp2.type = 'peaking'; bp2.frequency.value = 1400; bp2.gain.value = 5; bp2.Q.value = 2;
+      const am = ctx.createOscillator(); am.frequency.value = 3.3;
+      const amG = ctx.createGain(); amG.gain.value = 0.25;
+      const out = ctx.createGain(); out.gain.value = 0.75;
+      am.connect(amG).connect(out.gain);
+      this.murmur = ctx.createGain(); this.murmur.gain.value = 0;
+      src.connect(bp).connect(bp2).connect(out).connect(this.murmur).connect(this.master);
+      am.start();
+    }
+    this.murmur.gain.setTargetAtTime(Math.min(1, level) * 0.2, ctx.currentTime, 0.6);
+  }
+
+  /** coins on the counter */
+  coin() {
+    if (!this.ctx) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    for (const [dt, f] of [[0, 1760], [0.07, 2350]]) {
+      const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = f;
+      const g = ctx.createGain();
+      this.env(g, t + dt, 0.07, 0.002, 0.25);
+      o.connect(g).connect(this.master);
+      o.start(t + dt); o.stop(t + dt + 0.3);
+    }
+  }
+
+  /** rubber stamp on paper */
+  stamp() {
+    if (!this.ctx) return;
+    this.thump(1.6);
+    const ctx = this.ctx, t = ctx.currentTime;
+    const src = this.loopNoise();
+    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 1800;
+    const g = ctx.createGain();
+    this.env(g, t + 0.01, 0.08, 0.002, 0.08);
+    src.connect(hp).connect(g).connect(this.master);
+    src.stop(t + 0.15);
+  }
+
+  /** short pentatonic fanfare when the stamp card is full */
+  fanfare() {
+    if (!this.ctx) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    [523, 587, 659, 784, 880, 1047].forEach((f, i) => {
+      const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = f;
+      const g = ctx.createGain();
+      this.env(g, t + i * 0.11, 0.08, 0.004, i === 5 ? 0.9 : 0.3);
+      o.connect(g).connect(this.master);
+      o.start(t + i * 0.11); o.stop(t + i * 0.11 + 1);
+    });
+  }
+
   update(time: TimeOfDay, rain: number) {
     if (!this.ctx || this.ctx.state !== 'running') return;
     const t = this.ctx.currentTime;

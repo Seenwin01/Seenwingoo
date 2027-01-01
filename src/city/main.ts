@@ -7,6 +7,10 @@ import { Atmosphere, type TimeOfDay } from './atmos';
 import { Crowd } from './people';
 import { Traffic } from './vehicles';
 import { CitySound } from './audio';
+import { buildMarket, marketDefaultOn, type Market } from './market';
+import { MarketUI } from './marketUi';
+import { KINDS as STALL_KINDS } from './market';
+const STALL_LABEL: Record<string, string> = Object.fromEntries(Object.entries(STALL_KINDS).map(([k, v]) => [k, v.label]));
 import { DustParticles, makeColorGradePass, setupSky } from './realism';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -80,6 +84,28 @@ function setTimeOfDay(t: TimeOfDay) {
   setTimeout(() => { atmos.setTime(t); $('timeBtn').textContent = TIME_LABEL[t]; fade.classList.remove('on'); }, 260);
 }
 $('timeBtn').addEventListener('click', () => setTimeOfDay(TIMES[(TIMES.indexOf(atmos.time) + 1) % TIMES.length]));
+
+// Sunday walking street: on by itself on Sunday evenings (Chiang Mai time); the player's own choice
+// lasts 12 hours. ?market=1 / ?market=0 forces it (tests).
+const MARKET_ON = (() => {
+  const q = new URLSearchParams(location.search).get('market');
+  if (q === '1') return true;
+  if (q === '0') return false;
+  try {
+    const c = JSON.parse(localStorage.getItem('city_market') || 'null') as { on: boolean; until: number } | null;
+    if (c && c.until > Date.now()) return c.on;
+  } catch { /* ignore */ }
+  return marketDefaultOn();
+})();
+$('marketBtn').textContent = MARKET_ON ? '🏮 ถนนคนเดิน: เปิด' : '🏮 ถนนคนเดิน: ปิด';
+$('marketBtn').classList.toggle('on', MARKET_ON);
+$('marketBtn').addEventListener('click', () => {
+  try { localStorage.setItem('city_market', JSON.stringify({ on: !MARKET_ON, until: Date.now() + 12 * 3600 * 1000 })); } catch { /* ignore */ }
+  const u = new URL(location.href);
+  u.searchParams.delete('market');
+  $('fade').classList.add('on');
+  setTimeout(() => location.replace(u.toString()), 260);
+});
 $('rainBtn').addEventListener('click', () => { atmos.rain = !atmos.rain; $('rainBtn').classList.toggle('on', atmos.rain); $('rainBtn').textContent = atmos.rain ? '🌧 ฝนตก' : '🌤 ฝนหยุด'; });
 $('soundBtn').addEventListener('click', () => { sound.start(); sound.setMuted(!sound.muted); $('soundBtn').textContent = sound.muted ? '🔇' : '🔊'; });
 let lastFlying = 0;
@@ -229,6 +255,7 @@ const keys = new Set<string>();
 window.addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (e.code === 'KeyE' || e.code === 'Enter') tryEnter();
+  if (e.code === 'Escape') marketUi?.close();
   if (e.code === 'Space' && !e.repeat) doJump();
   if (e.code === 'KeyF' && !e.repeat) startPounce();
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
@@ -317,8 +344,10 @@ $('qualityBtn').addEventListener('click', () => {
 let town: Town | null = null;
 let crowd: Crowd | null = null;
 let traffic: Traffic | null = null;
+let market: Market | null = null;
+let marketUi: MarketUI | null = null;
 /** solid for the cat: buildings, walls, trees, poles, water — and people */
-const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r));
+const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r));
 const cat = new Cat();
 scene.add(cat.root);
 let city: BuiltCity | null = null;
@@ -329,6 +358,7 @@ let nearKiosk: Kiosk | null = null;
 
 function tryEnter() {
   if (nearKiosk) location.href = '/';
+  else if (marketUi?.near && !marketUi.open) marketUi.openNear();
 }
 $('enterBtn').addEventListener('click', tryEnter);
 
@@ -396,6 +426,15 @@ function drawMini(px: number, pz: number, heading: number) {
   miniCtx.fillRect(0, 0, W, W);
   miniCtx.drawImage(miniBase, sx, sz, MINI_RANGE * 2 * s, MINI_RANGE * 2 * s, 0, 0, W, W);
   const k = W / (MINI_RANGE * 2);
+  for (const [sx2, sz2] of marketUi?.stampPoints() ?? []) {
+    miniCtx.fillStyle = '#ffd34d';
+    miniCtx.strokeStyle = '#5a2a12';
+    miniCtx.lineWidth = 2;
+    miniCtx.beginPath();
+    miniCtx.arc(W / 2 + (sx2 - px) * k, W / 2 + (sz2 - pz) * k, 5, 0, Math.PI * 2);
+    miniCtx.fill();
+    miniCtx.stroke();
+  }
   for (const kk of kiosks) {
     miniCtx.fillStyle = '#f5d27a';
     miniCtx.beginPath();
@@ -582,6 +621,13 @@ function tick() {
   town?.update(dt, cat.root.position, airborne || windup >= 0 ? Math.max(moved, 6) : moved);
   atmos.update(dt, camera, cat.root.position);
   crowd?.update(dt, cat.root.position, moved, atmos.rainAmt);
+  if (market) {
+    market.setNight(atmos.night);
+    // market murmur: loudest among the stalls
+    let md = Infinity;
+    for (let i = 0; i < market.stalls.length; i += 3) md = Math.min(md, Math.hypot(market.stalls[i].x - cat.root.position.x, market.stalls[i].z - cat.root.position.z));
+    sound.setCrowd(Math.max(0, 1 - md / 60) * (1 - atmos.rainAmt * 0.6));
+  }
   if (traffic) {
     traffic.update(dt, cat.root.position, crowd ? crowd.positions() : []);
     traffic.setNight(atmos.night);
@@ -631,8 +677,20 @@ function tick() {
     if (d < 2.6) nearKiosk = k;
   }
   const prompt = $('prompt');
+  if (marketUi && market) {
+    marketUi.update(dt, p, catY + 1.1);
+    market.update(dt, p, marketUi.stamps);
+  }
   if (nearKiosk) {
     $('promptText').innerHTML = `<b>${nearKiosk.label}</b><br>${isTouch ? 'แตะปุ่มเพื่อเข้าเล่น' : 'กด E หรือคลิกปุ่มเพื่อเข้าเล่น'}`;
+    $('enterBtn').textContent = 'เข้าเล่น';
+    prompt.style.display = 'block';
+  } else if (marketUi?.near && !marketUi.open) {
+    const st = marketUi.near;
+    const label = st.kind in STALL_LABEL ? STALL_LABEL[st.kind] : '';
+    const stampNote = st.stamp >= 0 && !marketUi.stamps.has(st.stamp) ? '<br>⭐ ร้านนี้มีตราประทับ!' : '';
+    $('promptText').innerHTML = `<b>ร้าน${label}</b>${stampNote}<br>${isTouch ? 'แตะปุ่มเพื่อดูร้าน' : 'กด E หรือคลิกปุ่มเพื่อดูร้าน'}`;
+    $('enterBtn').textContent = 'ดูร้าน';
     prompt.style.display = 'block';
   } else prompt.style.display = 'none';
 
@@ -715,14 +773,33 @@ async function start() {
   scene.add(town.group);
   atmos.setTown(town, [city.group, town.group]);
   // people on the pavements
-  crowd = new Crowd(data, grid, town, quality === 'high', new THREE.Vector2(spawn.x, spawn.y));
+  // Sunday walking street: stalls along Ratchadamnoen Road and in the gate plaza, road closed to cars
+  if (MARKET_ON) {
+    market = buildMarket(data, grid, town, quality === 'high', [[spawn.x, spawn.y, 4], ...kiosks.map((k) => [k.pos.x, k.pos.z, 3] as [number, number, number])]);
+    if (market) {
+      scene.add(market.group);
+      marketUi = new MarketUI(market, sound, uiScene);
+      document.body.classList.add('market');
+      $('subTitle').textContent = 'ถนนคนเดินวันอาทิตย์ · เดินดูร้าน กด E ซื้อของ สะสมตรา 5 ร้าน';
+      atmos.setTime('sunset');
+      $('timeBtn').textContent = TIME_LABEL.sunset;
+    }
+  }
+  crowd = new Crowd(data, grid, town, quality === 'high', new THREE.Vector2(spawn.x, spawn.y), market ?? undefined);
   scene.add(crowd.group);
   if (DEBUG) { (window as unknown as Record<string, unknown>).__cityCrowd = () => crowd?.stats(); (window as unknown as Record<string, unknown>).__cityCrowdObj = crowd; }
   // traffic: rot daeng, tuk-tuks, scooters, cars — driving on the left
-  traffic = new Traffic(data, grid, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high');
+  traffic = new Traffic(data, grid, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high', market ? market.closed : undefined);
   traffic.onHorn = (kind, dist) => sound.horn(kind, dist);
   scene.add(traffic.group);
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityTraffic = () => traffic?.stats();
+  if (DEBUG) {
+    const w = window as unknown as Record<string, unknown>;
+    w.__cityMarket = () => market && marketUi ? { on: true, ...market.stats, stamps: [...marketUi.stamps], coins: marketUi.coins, near: marketUi.near?.id ?? null, open: marketUi.open?.id ?? null,
+      stalls: market.stalls.map((s) => [Math.round(s.x * 10) / 10, Math.round(s.z * 10) / 10, s.kind, s.stamp, Math.round(s.fx * 10) / 10, Math.round(s.fz * 10) / 10]) } : { on: false };
+    w.__cityMarketUi = marketUi;
+    w.__cityMarketClosed = (x: number, z: number) => market?.closed(x, z) ?? false;
+  }
   if (DEBUG) {
     const w = window as unknown as Record<string, unknown>;
     w.__cityTown = { ...town.stats, plaza: town.plaza };
@@ -732,7 +809,7 @@ async function start() {
   }
 
   // trees (kept clear of the spawn point, the game tables and the open plaza)
-  const spots = treeSpots(data, grid, [[spawn.x, spawn.y, 13], ...(town.plaza ? [town.plaza] : [])]);
+  const spots = treeSpots(data, grid, [[spawn.x, spawn.y, 13], ...(town.plaza ? [town.plaza] : []), ...(market ? market.keepClear : [])]);
   grid.addTrees(spots);
   scene.add(buildTrees(spots, quality === 'high'));
 

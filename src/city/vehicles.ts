@@ -186,9 +186,9 @@ export function buildModel(kind: Kind, seed: number): Model {
 // ---------------------------------------------------------------------------
 // Lanes
 // ---------------------------------------------------------------------------
-interface Lane { x: Float32Array; z: Float32Array; len: Float32Array; total: number; width: number }
+interface Lane { x: Float32Array; z: Float32Array; len: Float32Array; total: number; width: number; cut?: boolean }
 
-function buildLanes(data: CityData, grid: CollisionGrid, centre: THREE.Vector2): Lane[] {
+function buildLanes(data: CityData, grid: CollisionGrid, centre: THREE.Vector2, closed?: (x: number, z: number) => boolean): Lane[] {
   const lanes: Lane[] = [];
   for (const [line, width, kind] of data.r) {
     if (kind === 2) continue; // footways: no cars
@@ -218,14 +218,29 @@ function buildLanes(data: CityData, grid: CollisionGrid, centre: THREE.Vector2):
         xs.push(src[i * 2] + (dz / l) * off);
         zs.push(src[i * 2 + 1] - (dx / l) * off);
       }
-      const len = new Float32Array(n);
-      for (let i = 1; i < n; i++) len[i] = len[i - 1] + Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1]);
-      if (len[n - 1] < 8) continue;
-      // skip lanes that run through buildings (bad map data)
-      let bad = 0;
-      for (let i = 0; i < n; i += 3) if (grid.blocked(xs[i], zs[i], 0) && !grid.onRoad(xs[i], zs[i])) bad++;
-      if (bad > n / 9) continue;
-      lanes.push({ x: Float32Array.from(xs), z: Float32Array.from(zs), len, total: len[n - 1], width });
+      // a closed street (Sunday walking street) cuts lanes into the open parts
+      const runs: Array<[number, number]> = [];
+      let r0 = -1;
+      for (let i = 0; i <= n; i++) {
+        const open = i < n && !(closed && closed(xs[i], zs[i]));
+        if (open && r0 < 0) r0 = i;
+        if (!open && r0 >= 0) { runs.push([r0, i]); r0 = -1; }
+      }
+      for (const [r0a, r1a] of runs) {
+        // stop short of the barrier
+        const a0 = r0a > 0 ? r0a + 2 : r0a, a1 = r1a < n ? r1a - 2 : r1a;
+        const rx = xs.slice(a0, a1), rz = zs.slice(a0, a1);
+        const m = rx.length;
+        if (m < 2) continue;
+        const len = new Float32Array(m);
+        for (let i = 1; i < m; i++) len[i] = len[i - 1] + Math.hypot(rx[i] - rx[i - 1], rz[i] - rz[i - 1]);
+        if (len[m - 1] < 8) continue;
+        // skip lanes that run through buildings (bad map data)
+        let bad = 0;
+        for (let i = 0; i < m; i += 3) if (grid.blocked(rx[i], rz[i], 0) && !grid.onRoad(rx[i], rz[i])) bad++;
+        if (bad > m / 9) continue;
+        lanes.push({ x: Float32Array.from(rx), z: Float32Array.from(rz), len, total: len[m - 1], width, cut: r1a < n });
+      }
     }
   }
   return lanes;
@@ -247,8 +262,8 @@ export class Traffic {
   onHorn: ((kind: Kind, dist: number) => void) | null = null;
   honks = 0;
 
-  constructor(data: CityData, grid: CollisionGrid, centre: THREE.Vector2, high: boolean) {
-    this.lanes = buildLanes(data, grid, centre);
+  constructor(data: CityData, grid: CollisionGrid, centre: THREE.Vector2, high: boolean, closed?: (x: number, z: number) => boolean) {
+    this.lanes = buildLanes(data, grid, centre, closed);
     this.lanes.forEach((l, i) => {
       const k = Math.floor(l.x[0] / 8) + ',' + Math.floor(l.z[0] / 8);
       let arr = this.starts.get(k);
@@ -375,6 +390,7 @@ export class Traffic {
       const hAhead = this.at(l, c.s + 8, ahead);
       const bend = Math.abs(Math.atan2(Math.sin(hAhead - c.heading), Math.cos(hAhead - c.heading)));
       let want = c.max * (1 - Math.min(0.6, bend * 0.9));
+      if (l.cut) want = Math.min(want, Math.max(2, (l.total - c.s) * 0.6)); // turning back at a barrier
       if (block < Infinity) want = Math.min(want, Math.max(0, (block - 1.5) * 1.2));
       c.speed += THREE.MathUtils.clamp(want - c.speed, -6 * dt, 2.5 * dt);
       if (c.speed < 0.2 && block < 3) {
