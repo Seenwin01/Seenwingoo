@@ -4,6 +4,7 @@ import { buildCity, CollisionGrid, treeSpots, type BuiltCity, type CityData } fr
 import { buildTrees, loadHdriSky, loadPhotoSurfaces } from './photo';
 import { dressTown, type Town } from './plaza';
 import { Atmosphere, type TimeOfDay } from './atmos';
+import { Crowd } from './people';
 import { CitySound } from './audio';
 import { DustParticles, makeColorGradePass, setupSky } from './realism';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -313,6 +314,9 @@ $('qualityBtn').addEventListener('click', () => {
 // World state
 // ---------------------------------------------------------------------------
 let town: Town | null = null;
+let crowd: Crowd | null = null;
+/** solid for the cat: buildings, walls, trees, poles, water — and people */
+const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r));
 const cat = new Cat();
 scene.add(cat.root);
 let city: BuiltCity | null = null;
@@ -527,7 +531,7 @@ function tick() {
       vy -= GRAVITY * h;
       catY += vy * h;
       const nx = p.x + airVel.x * h, nz = p.z + airVel.y * h;
-      if (!grid.blocked(nx, nz, 0.45)) { p.x = nx; p.z = nz; } else airVel.set(0, 0);
+      if (!solidFor(nx, nz, 0.45)) { p.x = nx; p.z = nz; } else airVel.set(0, 0);
       if (catY <= 0) {
         catY = 0; vy = 0; airborne = false;
         landT = airPounce ? 1 : 0.7;
@@ -561,9 +565,9 @@ function tick() {
     const step = total / n;
     for (let i = 0; i < n; i++) {
       const nx = p.x + dx * step, nz = p.z + dz * step;
-      if (!grid.blocked(nx, nz, r) && inBounds(nx, nz)) { p.x = nx; p.z = nz; }
-      else if (!grid.blocked(nx, p.z, r) && inBounds(nx, p.z)) p.x = nx; // slide along walls
-      else if (!grid.blocked(p.x, nz, r) && inBounds(p.x, nz)) p.z = nz;
+      if (!solidFor(nx, nz, r) && inBounds(nx, nz)) { p.x = nx; p.z = nz; }
+      else if (!solidFor(nx, p.z, r) && inBounds(nx, p.z)) p.x = nx; // slide along walls
+      else if (!solidFor(p.x, nz, r) && inBounds(p.x, nz)) p.z = nz;
       else break;
     }
     moved = Math.hypot(p.x - ox, p.z - oz) / dt;
@@ -575,6 +579,7 @@ function tick() {
   // pigeons read a leaping cat as a fast one
   town?.update(dt, cat.root.position, airborne || windup >= 0 ? Math.max(moved, 6) : moved);
   atmos.update(dt, camera, cat.root.position);
+  crowd?.update(dt, cat.root.position, moved, atmos.rainAmt);
   sound.update(atmos.time, atmos.rainAmt);
   if (town) {
     const f = town.stats.flying();
@@ -702,6 +707,10 @@ async function start() {
   town = dressTown(data, city, grid, quality === 'high', photo, new THREE.Vector2(spawn.x, spawn.y));
   scene.add(town.group);
   atmos.setTown(town, [city.group, town.group]);
+  // people on the pavements
+  crowd = new Crowd(data, grid, town, quality === 'high', new THREE.Vector2(spawn.x, spawn.y));
+  scene.add(crowd.group);
+  if (DEBUG) { (window as unknown as Record<string, unknown>).__cityCrowd = () => crowd?.stats(); (window as unknown as Record<string, unknown>).__cityCrowdObj = crowd; }
   if (DEBUG) {
     const w = window as unknown as Record<string, unknown>;
     w.__cityTown = { ...town.stats, plaza: town.plaza };

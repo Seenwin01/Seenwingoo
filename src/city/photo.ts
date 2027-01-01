@@ -80,16 +80,10 @@ export function tileFor(s: PhotoSurface, uvMetres: number) {
 
 /** Material slots for a photo surface (roughness/AO come from the packed ARM map when present). */
 export function photoMaterialParams(s: PhotoSurface, normal = 1): THREE.MeshStandardMaterialParameters {
-  return {
-    map: s.map,
-    normalMap: s.normalMap ?? undefined,
-    normalScale: new THREE.Vector2(normal, normal),
-    roughnessMap: s.arm ?? undefined,
-    aoMap: s.arm ?? undefined,
-    aoMapIntensity: 0.9,
-    roughness: s.arm ? 1 : 0.92,
-    metalness: 0,
-  };
+  const p: THREE.MeshStandardMaterialParameters = { map: s.map, roughness: s.arm ? 1 : 0.92, metalness: 0 };
+  if (s.normalMap) { p.normalMap = s.normalMap; p.normalScale = new THREE.Vector2(normal, normal); }
+  if (s.arm) { p.roughnessMap = s.arm; p.aoMap = s.arm; p.aoMapIntensity = 0.9; }
+  return p;
 }
 
 // ---------------------------------------------------------------------------

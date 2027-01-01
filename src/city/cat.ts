@@ -31,17 +31,17 @@ const ORANGE: [number, number, number] = [222, 138, 62];
 const STRIPE: [number, number, number] = [160, 82, 30];
 const WHITE: [number, number, number] = [246, 238, 226];
 
-function hash(x: number, y: number) {
+export function hash(x: number, y: number) {
   const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
   return s - Math.floor(s);
 }
-function vnoise(x: number, y: number) {
+export function vnoise(x: number, y: number) {
   const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
   const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
   const a = hash(xi, yi), b = hash(xi + 1, yi), c = hash(xi, yi + 1), d = hash(xi + 1, yi + 1);
   return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
-const smooth = (e0: number, e1: number, x: number) => {
+export const smooth = (e0: number, e1: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
 };
@@ -118,10 +118,10 @@ function furMaterial(fn: FurFn, normal: THREE.Texture): THREE.MeshPhysicalMateri
 // ---------------------------------------------------------------------------
 // Loft: a smooth skinned tube through elliptical cross-sections
 // ---------------------------------------------------------------------------
-interface Sec { c: THREE.Vector3; w: number; h: number }
-type Weights = (t: number) => Array<[number, number]>; // arc position 0..1 → [bone index, weight]
+export interface Sec { c: THREE.Vector3; w: number; h: number }
+export type Weights = (t: number) => Array<[number, number]>; // arc position 0..1 → [bone index, weight]
 
-function loft(secs: Sec[], weights: Weights, radial = 18, caps: [boolean, boolean] = [true, true]): THREE.BufferGeometry {
+export function loft(secs: Sec[], weights: Weights, radial = 18, caps: [boolean, boolean] = [true, true]): THREE.BufferGeometry {
   const pos: number[] = [], uv: number[] = [], si: number[] = [], sw: number[] = [], idx: number[] = [];
   const X = new THREE.Vector3(1, 0, 0);
   const lens = [0];
@@ -183,7 +183,7 @@ function loft(secs: Sec[], weights: Weights, radial = 18, caps: [boolean, boolea
 }
 
 /** Catmull-Rom subdivision of cross-sections → smooth, organic silhouettes instead of facets. */
-function smoothSecs(secs: Sec[], n = 3): Sec[] {
+export function smoothSecs(secs: Sec[], n = 3): Sec[] {
   const out: Sec[] = [];
   const cr = (p0: number, p1: number, p2: number, p3: number, t: number) =>
     0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
@@ -203,7 +203,7 @@ function smoothSecs(secs: Sec[], n = 3): Sec[] {
 }
 
 /** Linear blend between bones anchored at arc positions (anchors ascending). */
-function chainWeights(anchors: number[], bones: number[]): Weights {
+export function chainWeights(anchors: number[], bones: number[]): Weights {
   return (t) => {
     if (t <= anchors[0]) return [[bones[0], 1]];
     for (let i = 0; i < anchors.length - 1; i++) {
@@ -250,7 +250,7 @@ interface LegRig {
 }
 
 /** angle of vector (dy, dz) measured from straight down, positive towards +z */
-const angDown = (dy: number, dz: number) => Math.atan2(dz, -dy);
+export const angDown = (dy: number, dz: number) => Math.atan2(dz, -dy);
 const wrapPi = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /** What the player is doing with the cat this frame (set by the game loop). */

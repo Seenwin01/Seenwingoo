@@ -26,6 +26,11 @@ export interface Town {
   /** 0 = day … 1 = full night: shop interiors, signs and street lamps glow */
   setNight(k: number): void;
   lampPositions: THREE.Vector3[];
+  /** ground-floor shop bays: centre on the pavement in front + outward normal (for window-shopping) */
+  shopFronts: Array<{ x: number; z: number; nx: number; nz: number }>;
+  /** the gate opening on the wall's centre line, and the plaza's direction away from it */
+  gate: { x: number; z: number; nx: number; nz: number } | null;
+  inPlaza(x: number, z: number): boolean;
   stats: { facades: number; poles: number; pigeons: number; flying: () => number; birds: () => number[][] };
 }
 
@@ -196,6 +201,8 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
   const group = new THREE.Group();
   const updaters: Array<(dt: number, cat: THREE.Vector3, v: number) => void> = [];
   let plaza: Town['plaza'] = null;
+  let gateInfo: Town['gate'] = null;
+  const shopFronts: Town['shopFronts'] = [];
 
   // ---- gate + plaza --------------------------------------------------------
   const gate = data.p.find(([, , n]) => /ประตูท่าแพ|tha\s*phae\s*gate/i.test(n));
@@ -228,6 +235,7 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
       const depth = 24, width = 48;
       const c = onLine.clone().addScaledVector(n, half + depth / 2);
       plazaRect = { c, d, n, hl: width / 2, hw: depth / 2 };
+      gateInfo = { x: onLine.x, z: onLine.y, nx: n.x, nz: n.y };
       plaza = [c.x, c.y, Math.max(depth, width) / 2 + 2];
 
       // brick paving
@@ -346,6 +354,10 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
         // ground floor: shutter / glass shop / café / teak doors
         const gTile = k < 0.32 ? 0 : k < 0.66 ? 1 : k < 0.82 ? 2 : 3;
         wallQuad(facadeMb, p0, p1, nrm, 0.06, Math.min(2.75, f.h - 0.3), 0.03, tileUV(gTile));
+        if (gTile !== 0 || rnd(seed + b * 29) < 0.5) {
+          const mid = p0.clone().lerp(p1, 0.5).addScaledVector(nrm, 1.3);
+          shopFronts.push({ x: mid.x, z: mid.z, nx: nrm.x, nz: nrm.z });
+        }
         // canvas awning on ~60 % of bays + shop sign above it
         if (rnd(seed + b * 5) < 0.6 && f.h > 3.2) {
           const a0 = p0.clone().addScaledVector(nrm, 0.03), a1 = p1.clone().addScaledVector(nrm, 0.03);
@@ -545,6 +557,9 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
       if (poolMat) poolMat.opacity = k * 0.75;
     },
     lampPositions,
+    shopFronts,
+    gate: gateInfo,
+    inPlaza: (x, z) => inPlaza(x, z),
     stats: { facades, poles: poles.length, pigeons: flock?.count ?? 0, flying: () => flock?.flying() ?? 0, birds: () => flock?.birds() ?? [] },
   };
 }
