@@ -12,6 +12,10 @@ const SKY = 'kloofendal_48d_partly_cloudy_puresky';
 
 const ALLOWED = new Set<string>([
   ...TEXTURES.flatMap((id) => MAPS.map((m) => `Textures/jpg/1k/${id}/${id}_${m}_1k.jpg`)),
+  // plaza paving (this asset names its colour map "diffuse")
+  'Textures/jpg/1k/brick_floor_003/brick_floor_003_diffuse_1k.jpg',
+  'Textures/jpg/1k/brick_floor_003/brick_floor_003_nor_gl_1k.jpg',
+  'Textures/jpg/1k/brick_floor_003/brick_floor_003_arm_1k.jpg',
   `HDRIs/hdr/1k/${SKY}_1k.hdr`,
   `HDRIs/hdr/2k/${SKY}_2k.hdr`,
 ]);
