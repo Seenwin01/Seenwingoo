@@ -25,6 +25,7 @@ export class CitySound {
   private engOsc: OscillatorNode | null = null;
   private engAm: OscillatorNode | null = null;
   private engGain!: GainNode;
+  private engPan: StereoPannerNode | null = null;
   private engFilter!: BiquadFilterNode;
 
   start() {
@@ -65,12 +66,14 @@ export class CitySound {
     this.engAm.connect(amG).connect(eo.gain);
     this.engFilter = ctx.createBiquadFilter(); this.engFilter.type = 'lowpass'; this.engFilter.frequency.value = 700;
     this.engGain = ctx.createGain(); this.engGain.gain.value = 0;
-    this.engOsc.connect(eo).connect(this.engFilter).connect(this.engGain).connect(this.master);
+    this.engPan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    if (this.engPan) this.engOsc.connect(eo).connect(this.engFilter).connect(this.engGain).connect(this.engPan).connect(this.master);
+    else this.engOsc.connect(eo).connect(this.engFilter).connect(this.engGain).connect(this.master);
     this.engOsc.start(); this.engAm.start();
   }
 
   /** the closest vehicle: tuk-tuks buzz, scooters whine, trucks and cars rumble */
-  setEngine(v: { kind: string; dist: number; speed: number } | null) {
+  setEngine(v: { kind: string; dist: number; speed: number; pan?: number } | null) {
     if (!this.ctx || !this.engOsc || !this.engAm) return;
     const t = this.ctx.currentTime;
     if (!v) { this.engGain.gain.setTargetAtTime(0, t, 0.3); return; }
@@ -80,9 +83,10 @@ export class CitySound {
     this.engFilter.frequency.setTargetAtTime(v.kind === 'scooter' ? 1400 : 700, t, 0.2);
     const vol = 0.13 / (1 + v.dist / 5) * (0.5 + Math.min(1, v.speed / 6) * 0.5);
     this.engGain.gain.setTargetAtTime(v.dist < 60 ? vol : 0, t, 0.25);
+    if (this.engPan && v.pan !== undefined) this.engPan.pan.setTargetAtTime(Math.max(-0.9, Math.min(0.9, v.pan)), t, 0.1);
   }
 
-  horn(kind: string, dist: number) {
+  horn(kind: string, dist: number, pan = 0) {
     if (!this.ctx) return;
     const ctx = this.ctx, t = ctx.currentTime;
     const [f1, f2] = kind === 'tuktuk' || kind === 'scooter' ? [620, 740] : [410, 520];
@@ -92,7 +96,33 @@ export class CitySound {
     g.gain.setValueAtTime(vol, t + 0.32); g.gain.linearRampToValueAtTime(0, t + 0.4);
     const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 2200;
     for (const fr of [f1, f2]) { const o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = fr; o.connect(f); o.start(t); o.stop(t + 0.42); }
-    f.connect(g).connect(this.master);
+    const pn = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    if (pn) { pn.pan.value = Math.max(-0.9, Math.min(0.9, pan)); f.connect(g).connect(pn).connect(this.master); } else f.connect(g).connect(this.master);
+  }
+
+  /** a dog's bark: two quick rough barks, panned to where the dog is */
+  bark(dist: number, pan = 0) {
+    if (!this.ctx) return;
+    const ctx = this.ctx, t0 = ctx.currentTime;
+    const vol = 0.16 / (1 + dist / 6);
+    const pn = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    const out = ctx.createGain(); out.gain.value = 1;
+    if (pn) { pn.pan.value = Math.max(-0.9, Math.min(0.9, pan)); out.connect(pn).connect(this.master); } else out.connect(this.master);
+    for (const dt of [0, 0.22]) {
+      const t = t0 + dt;
+      const o = ctx.createOscillator(); o.type = 'sawtooth';
+      o.frequency.setValueAtTime(420, t); o.frequency.exponentialRampToValueAtTime(230, t + 0.12);
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 900; bp.Q.value = 1.5;
+      const nz = this.loopNoise();
+      const nf = ctx.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = 1500; nf.Q.value = 0.8;
+      const g = ctx.createGain();
+      this.env(g, t, vol, 0.008, 0.13);
+      const gn = ctx.createGain();
+      this.env(gn, t, vol * 0.5, 0.004, 0.09);
+      o.connect(bp).connect(g).connect(out);
+      nz.connect(nf).connect(gn).connect(out);
+      o.start(t); o.stop(t + 0.2); nz.stop(t + 0.2);
+    }
   }
 
   setMuted(m: boolean) {

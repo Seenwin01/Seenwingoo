@@ -1,0 +1,310 @@
+/**
+ * Street furniture painted and set into the real OpenStreetMap roads:
+ *  - lane markings on main roads (dashed centre line, solid edge lines), broken at junctions
+ *  - zebra crossings on the approaches to main-road junctions near the gate, and in front of the plaza
+ *  - kerbs along main and minor roads — painted black-and-white near junctions, as on Thai streets
+ *  - a concrete pavement strip where there is room between kerb and buildings
+ *  - manhole covers and kerbside drain grates
+ * All merged into a few vertex-coloured meshes (tiled later for culling).
+ */
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type { CityData, CollisionGrid } from './cityGeometry';
+import type { Town } from './plaza';
+
+const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+
+/** flat quad strip helper: collects triangles with a colour per vertex */
+class Flat {
+  pos: number[] = [];
+  col: number[] = [];
+  uv: number[] = [];
+  /** quad from centre (cx, cz), along unit (dx, dz), half length hl, half width hw */
+  rect(cx: number, cz: number, dx: number, dz: number, hl: number, hw: number, y: number, c: THREE.Color) {
+    const px = -dz * hw, pz = dx * hw, ax = dx * hl, az = dz * hl;
+    const p = [
+      [cx - ax - px, cz - az - pz], [cx + ax - px, cz + az - pz], [cx + ax + px, cz + az + pz], [cx - ax + px, cz - az + pz],
+    ];
+    for (const i of [0, 2, 1, 0, 3, 2]) {
+      this.pos.push(p[i][0], y, p[i][1]);
+      this.col.push(c.r, c.g, c.b);
+      this.uv.push(i === 1 || i === 2 ? 1 : 0, i >= 2 ? 1 : 0);
+    }
+  }
+  build() {
+    if (!this.pos.length) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
+    g.computeVertexNormals();
+    return g;
+  }
+}
+
+export function buildStreetDetails(data: CityData, grid: CollisionGrid, town: Town | null, centre: THREE.Vector2, high: boolean) {
+  const group = new THREE.Group();
+  group.name = 'streets';
+  const rng = (() => { let s = 7331; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); })();
+
+  // ---- junctions: where a road's vertex lies on another road --------------------------------
+  const cell = 8;
+  const verts = new Map<string, Array<[number, number, number, number]>>(); // x, z, road, width
+  data.r.forEach(([l, w, k], ri) => {
+    if (k === 2) return;
+    for (let i = 0; i < l.length; i += 2) {
+      const key = Math.floor(l[i] / cell) + ',' + Math.floor(l[i + 1] / cell);
+      let a = verts.get(key);
+      if (!a) verts.set(key, (a = []));
+      a.push([l[i], l[i + 1], ri, w]);
+    }
+  });
+  const junctionR = (x: number, z: number, self: number, pad: number) => {
+    // radius of the junction box at (x, z), or 0 if none
+    let r = 0;
+    const cx = Math.floor(x / cell), cz = Math.floor(z / cell);
+    for (let i = cx - 2; i <= cx + 2; i++)
+      for (let j = cz - 2; j <= cz + 2; j++)
+        for (const [vx, vz, ri, w] of verts.get(i + ',' + j) || []) {
+          if (ri === self) continue;
+          const need = w / 2 + pad;
+          if (Math.hypot(vx - x, vz - z) < need) r = Math.max(r, need);
+        }
+    return r;
+  };
+  // a point is "at a junction" if another road's vertex or its own ends are close
+  const nearJunction = (x: number, z: number, self: number, selfW: number, pad: number) => {
+    if (junctionR(x, z, self, pad + selfW / 2) > 0) return true;
+    return false;
+  };
+
+  const paint = new Flat(), kerbTop = new Flat(), pave = new Flat(), iron = new Flat();
+  const kerbSide: number[] = [], kerbSideCol: number[] = [];
+  const white = new THREE.Color(0.92, 0.92, 0.88), yellow = new THREE.Color(0.95, 0.78, 0.2);
+  const concrete = new THREE.Color(0.46, 0.45, 0.42), black = new THREE.Color(0.08, 0.08, 0.08), kerbWhite = new THREE.Color(0.78, 0.78, 0.74);
+  const paveCol = new THREE.Color(0.36, 0.345, 0.32);
+  const ironCol = new THREE.Color(0.16, 0.15, 0.14);
+  const Y_PAINT = 0.108, Y_KERB = 0.14, Y_PAVE = 0.11;
+  const paveCells = new Set<string>();
+  const markPave = (px: number, pz: number, dx: number, dz: number, pw: number) => {
+    for (let a = -0.5; a <= 0.5; a += 0.5) for (let b = -pw / 2; b <= pw / 2; b += 0.4) {
+      const x = px + dx * a - dz * b, z = pz + dz * a + dx * b;
+      paveCells.add(Math.floor(x * 2) + ',' + Math.floor(z * 2));
+    }
+  };
+  let crossings = 0, manholes = 0, kerbM = 0;
+
+  const addKerbSide = (x0: number, z0: number, x1: number, z1: number, c: THREE.Color) => {
+    // vertical face of the kerb facing the road
+    const p = [[x0, 0.06, z0], [x1, 0.06, z1], [x1, Y_KERB, z1], [x0, Y_KERB, z0]];
+    for (const i of [0, 1, 2, 0, 2, 3]) { kerbSide.push(...p[i]); kerbSideCol.push(c.r * 0.85, c.g * 0.85, c.b * 0.85); }
+  };
+
+  data.r.forEach(([line, width, kind], ri) => {
+    if (kind === 2) return;
+    const n = line.length / 2;
+    // only streets around the play area get the detail
+    let near = false;
+    for (let i = 0; i < n - 1 && !near; i++) {
+      const ax = line[i * 2], az = line[i * 2 + 1], bx = line[i * 2 + 2], bz = line[i * 2 + 3];
+      const L2 = (bx - ax) ** 2 + (bz - az) ** 2 || 1e-6;
+      const t = Math.max(0, Math.min(1, ((centre.x - ax) * (bx - ax) + (centre.y - az) * (bz - az)) / L2));
+      if (Math.hypot(ax + (bx - ax) * t - centre.x, az + (bz - az) * t - centre.y) < 260) near = true;
+    }
+    if (!near) return;
+    const hw = width / 2;
+    const major = kind === 0 && width >= 6;
+    for (let i = 0; i < n - 1; i++) {
+      const ax = line[i * 2], az = line[i * 2 + 1], bx = line[i * 2 + 2], bz = line[i * 2 + 3];
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.5) continue;
+      const dx = (bx - ax) / len, dz = (bz - az) / len;
+      const nx = -dz, nz = dx;
+      const step = 1.0;
+      for (let s = step / 2; s < len; s += step) {
+        const x = ax + dx * s, z = az + dz * s;
+        const atJ = nearJunction(x, z, ri, width, 1.5);
+        const nearGate = Math.hypot(x - centre.x, z - centre.y) < 200;
+        // --- lane markings (main roads)
+        if (major && !atJ && !grid.inWater(x, z)) {
+          const dash = Math.floor((s + i * 7) / 3) % 2 === 0;
+          if (dash) paint.rect(x, z, dx, dz, step / 2, 0.07, Y_PAINT, width >= 10 ? yellow : white);
+          for (const side of [1, -1]) paint.rect(x + nx * side * (hw - 0.35), z + nz * side * (hw - 0.35), dx, dz, step / 2, 0.05, Y_PAINT, white);
+        }
+        // --- kerbs + pavement (main and minor roads, not service lanes, not over bridges)
+        if ((kind === 0 || kind === 1) && !atJ && !grid.inWater(x, z) && nearGate) {
+          const paintedKerb = nearJunction(x, z, ri, width, 9);
+          for (const side of [1, -1]) {
+            const kx = x + nx * side * (hw + 0.1), kz = z + nz * side * (hw + 0.1);
+            if (grid.blocked(kx, kz, 0) || grid.onRoad(kx + nx * side * 0.4, kz + nz * side * 0.4)) continue;
+            const c = paintedKerb ? (Math.floor(s + i * 3) % 2 === 0 ? black : kerbWhite) : concrete;
+            kerbTop.rect(kx, kz, dx, dz, step / 2, 0.11, Y_KERB, c);
+            addKerbSide(kx - dx * step / 2 - nx * side * 0.11, kz - dz * step / 2 - nz * side * 0.11, kx + dx * step / 2 - nx * side * 0.11, kz + dz * step / 2 - nz * side * 0.11, c);
+            kerbM += step;
+            // pavement behind the kerb, where it is free ground
+            const pw = 1.6;
+            const px = x + nx * side * (hw + 0.2 + pw / 2), pz = z + nz * side * (hw + 0.2 + pw / 2);
+            if (!grid.blocked(px, pz, 0.3) && !grid.onRoad(px, pz) && !(town?.inPlaza(px, pz))) {
+              const t = 0.84 + ((Math.floor(s / 1.0) * 7 + i * 3) % 5) * 0.06 + (rng() < 0.08 ? -0.15 : 0); // slab to slab tone, a few stained ones
+              pave.rect(px, pz, dx, dz, step / 2, pw / 2, Y_PAVE, paveCol.clone().multiplyScalar(t));
+              markPave(px, pz, dx, dz, pw);
+            }
+          }
+        }
+      }
+      // --- manholes and drain grates
+      if (kind !== 3) {
+        for (let s = 8 + rng() * 20; s < len - 4; s += 28 + rng() * 20) {
+          const x = ax + dx * s, z = az + dz * s;
+          if (nearJunction(x, z, ri, width, 1) || grid.inWater(x, z) || Math.hypot(x - centre.x, z - centre.y) > 220) continue;
+          const off = (rng() < 0.5 ? 1 : -1) * hw * 0.45;
+          const mx = x + nx * off, mz = z + nz * off;
+          // round cover as an octagon of thin quads
+          for (let a = 0; a < 8; a++) {
+            const ang = (a / 8) * Math.PI;
+            iron.rect(mx, mz, Math.cos(ang), Math.sin(ang), 0.36, 0.075, Y_PAINT + 0.002, ironCol);
+          }
+          manholes++;
+          if (major || kind === 1) {
+            // kerbside grate
+            const gx = x + nx * (hw - 0.3) * (off > 0 ? -1 : 1), gz = z + nz * (hw - 0.3) * (off > 0 ? -1 : 1);
+            for (let b = -2; b <= 2; b++) iron.rect(gx + dx * b * 0.12, gz + dz * b * 0.12, nx, nz, 0.22, 0.03, Y_PAINT + 0.002, ironCol);
+          }
+        }
+      }
+    }
+  });
+
+  // ---- zebra crossings -----------------------------------------------------------------------
+  const zebra = (cx: number, cz: number, dx: number, dz: number, width: number) => {
+    // stripes run along the road direction, spread across it
+    const nx = -dz, nz = dx;
+    for (let t = -width / 2 + 0.6; t < width / 2 - 0.3; t += 1.0) paint.rect(cx + nx * t, cz + nz * t, dx, dz, 1.5, 0.25, Y_PAINT + 0.001, white);
+    crossings++;
+  };
+  data.r.forEach(([line, width, kind], ri) => {
+    if (kind !== 0 || width < 6) return;
+    const n = line.length / 2;
+    for (const [i, j] of [[0, 1], [n - 1, n - 2]]) {
+      const ex = line[i * 2], ez = line[i * 2 + 1];
+      if (Math.hypot(ex - centre.x, ez - centre.y) > 160) continue;
+      const r = junctionR(ex, ez, ri, 0);
+      if (!r) continue;
+      const qx = line[j * 2], qz = line[j * 2 + 1];
+      const L = Math.hypot(qx - ex, qz - ez);
+      if (L < r + 6) continue;
+      const dx = (qx - ex) / L, dz = (qz - ez) / L;
+      const back = r + 3;
+      zebra(ex + dx * back, ez + dz * back, dx, dz, width);
+    }
+  });
+  // in front of the gate plaza: the crossing people use from the Tha Phae road side
+  if (town?.plaza && town.gate) {
+    const [pcx, pcz, pr] = town.plaza;
+    let best: { x: number; z: number; dx: number; dz: number; w: number; d: number } | null = null;
+    for (const [line, width, kind] of data.r) {
+      if (kind !== 0 && kind !== 1) continue;
+      for (let i = 0; i < line.length / 2 - 1; i++) {
+        const ax = line[i * 2], az = line[i * 2 + 1], bx = line[i * 2 + 2], bz = line[i * 2 + 3];
+        const L = Math.hypot(bx - ax, bz - az);
+        if (L < 1) continue;
+        const dx = (bx - ax) / L, dz = (bz - az) / L;
+        for (let t = 0; t <= L; t += 1) {
+          const x = ax + dx * t, z = az + dz * t;
+          const d = Math.hypot(x - pcx, z - pcz);
+          if (d > pr + 20 || town.inPlaza(x, z) || town.inPlaza(x + dx * 3, z + dz * 3) || town.inPlaza(x - dx * 3, z - dz * 3)) continue;
+          if (!best || d < best.d) best = { x, z, dx, dz, w: width, d };
+        }
+      }
+    }
+    if (best) zebra(best.x, best.z, best.dx, best.dz, best.w);
+  }
+
+  // ---- meshes -----------------------------------------------------------------------------------
+  const mk = (g: THREE.BufferGeometry | null, mat: THREE.Material, receive = true) => {
+    if (!g) return;
+    const m = new THREE.Mesh(g, mat);
+    m.receiveShadow = receive && high;
+    group.add(m);
+  };
+  const paintMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const kerbMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
+  const paveMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
+  const ironMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.6, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+  ironMat.userData.noWet = true;
+  mk(paint.build(), paintMat);
+  const sideGeo = (() => {
+    if (!kerbSide.length) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(kerbSide, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(kerbSideCol, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(new Array((kerbSide.length / 3) * 2).fill(0), 2));
+    g.computeVertexNormals();
+    return g;
+  })();
+  const top = kerbTop.build();
+  mk(top && sideGeo ? mergeGeometries([top, sideGeo]) : top, kerbMat);
+  kerbMat.side = THREE.DoubleSide;
+  mk(pave.build(), paveMat);
+  mk(iron.build(), ironMat);
+  void V;
+  // ---- puddles: hidden when dry, fade in as the ground gets wet ----------------------------------
+  const puddleSpots: Array<[number, number, number, number, number]> = []; // x, z, sx, sz, yaw
+  data.r.forEach(([line, width, kind]) => {
+    if (kind === 2) return;
+    for (let i = 0; i < line.length / 2 - 1; i++) {
+      const ax = line[i * 2], az = line[i * 2 + 1], bx = line[i * 2 + 2], bz = line[i * 2 + 3];
+      const len = Math.hypot(bx - ax, bz - az);
+      for (let t = rng() * 25; t < len; t += 18 + rng() * 30) {
+        const x = ax + ((bx - ax) * t) / len, z = az + ((bz - az) * t) / len;
+        if (Math.hypot(x - centre.x, z - centre.y) > 200 || grid.inWater(x, z)) continue;
+        const off = (rng() - 0.5) * width * 0.7; // puddles collect near the gutters more than the crown
+        const nx = -(bz - az) / len, nz = (bx - ax) / len;
+        puddleSpots.push([x + nx * off, z + nz * off, 0.7 + rng() * 1.6, 0.5 + rng() * 1.0, rng() * Math.PI]);
+      }
+    }
+  });
+  if (town?.plaza) for (let i = 0; i < 6; i++) { const [cx, cz, r] = town.plaza; puddleSpots.push([cx + (rng() - 0.5) * r, cz + (rng() - 0.5) * r * 0.5, 0.8 + rng(), 0.6 + rng(), rng() * 3]); }
+  const blob = (() => {
+    // irregular puddle outline
+    const shape = new THREE.Shape();
+    const N = 14;
+    for (let i = 0; i <= N; i++) {
+      const a = (i / N) * Math.PI * 2;
+      const r = 0.5 * (0.78 + 0.22 * Math.sin(a * 3 + 1.3) + 0.12 * Math.sin(a * 5 + 0.4));
+      const x = Math.cos(a) * r, y = Math.sin(a) * r;
+      if (i === 0) shape.moveTo(x, y); else shape.lineTo(x, y);
+    }
+    return new THREE.ShapeGeometry(shape).rotateX(-Math.PI / 2);
+  })();
+  const puddleMat = new THREE.MeshStandardMaterial({ color: '#23272b', roughness: 0.03, metalness: 0.0, envMapIntensity: 2.2, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  puddleMat.userData.noWet = true;
+  const puddles = new THREE.InstancedMesh(blob, puddleMat, Math.max(1, puddleSpots.length));
+  {
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion();
+    puddleSpots.forEach(([x, z, sx, sz, yaw], i) => {
+      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+      const y = town?.inPlaza(x, z) ? 0.045 : Y_PAINT + 0.004;
+      m.compose(new THREE.Vector3(x, y, z), q, new THREE.Vector3(sx, 1, sz));
+      puddles.setMatrixAt(i, m);
+    });
+    puddles.count = puddleSpots.length;
+    puddles.receiveShadow = false;
+    puddles.visible = false;
+    puddles.renderOrder = 1;
+    group.add(puddles);
+  }
+  const setWet = (k: number) => {
+    puddles.visible = k > 0.02;
+    puddleMat.opacity = Math.min(1, k * 1.1) * 0.88;
+  };
+
+  /** height of the walking surface at (x, z): pavement, road, plaza or plain ground */
+  const ground = (x: number, z: number) => {
+    if (paveCells.has(Math.floor(x * 2) + ',' + Math.floor(z * 2))) return Y_PAVE;
+    if (town?.inPlaza(x, z)) return 0.035;
+    if (grid.onRoad(x, z)) return 0.08;
+    return 0.02;
+  };
+  return { group, ground, setWet, stats: { crossings, manholes, kerb: Math.round(kerbM), puddles: puddleSpots.length } };
+}

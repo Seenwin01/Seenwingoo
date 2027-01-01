@@ -229,6 +229,9 @@ function crownGeometry(seed: number): THREE.BufferGeometry {
   return out;
 }
 
+/** wind shared by all swaying foliage (main loop advances time; rain makes it gustier) */
+export const WIND = { time: { value: 0 }, strength: { value: 1 } };
+
 export function buildTrees(points: Array<[number, number, number]>, high: boolean): THREE.Group {
   const group = new THREE.Group();
   if (!points.length) return group;
@@ -236,6 +239,26 @@ export function buildTrees(points: Array<[number, number, number]>, high: boolea
   trunkGeo.translate(0, 0.5, 0);
   const trunkMat = new THREE.MeshStandardMaterial({ color: '#5b4636', roughness: 0.95 });
   const crownMat = new THREE.MeshStandardMaterial({ vertexColors: true, color: '#4f7a34', roughness: 0.9, flatShading: true });
+  // crowns sway in the breeze: whole crown leans, leaves flutter; each tree has its own phase
+  crownMat.onBeforeCompile = (sh) => {
+    sh.uniforms.uWindT = WIND.time;
+    sh.uniforms.uWindK = WIND.strength;
+    sh.vertexShader = 'uniform float uWindT;\nuniform float uWindK;\n' + sh.vertexShader.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      #ifdef USE_INSTANCING
+        vec2 wp = instanceMatrix[3].xz;
+      #else
+        vec2 wp = vec2(0.0);
+      #endif
+      float ph = wp.x * 0.37 + wp.y * 0.23;
+      float up = clamp(position.y + 0.6, 0.0, 1.6);
+      float sway = sin(uWindT * 1.1 + ph) * 0.06 + sin(uWindT * 2.3 + ph * 1.7) * 0.025;
+      float flutter = sin(uWindT * 7.0 + position.x * 9.0 + position.z * 7.0 + ph) * 0.012;
+      transformed.x += (sway * up + flutter) * uWindK;
+      transformed.z += (sway * 0.6 * up + flutter) * uWindK;`
+    );
+  };
   const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, points.length);
   const crowns = new THREE.InstancedMesh(crownGeometry(7), crownMat, points.length);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3();

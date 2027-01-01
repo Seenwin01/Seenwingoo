@@ -52,6 +52,8 @@ interface Model {
   wheels: Array<{ m: THREE.Object3D; front: boolean; r: number }>;
   length: number; width: number;
   lights: THREE.Mesh[]; // headlight glow cones
+  tailMat: THREE.MeshStandardMaterial; // own copy: brake lights
+  indL: THREE.MeshStandardMaterial; indR: THREE.MeshStandardMaterial; // turn signals (left = local +x)
 }
 
 function addWheel(group: THREE.Group, model: Model, x: number, z: number, r: number, w: number, front: boolean) {
@@ -86,7 +88,9 @@ function glow(model: Model, at: THREE.Vector3) {
 
 export function buildModel(kind: Kind, seed: number): Model {
   const group = new THREE.Group();
-  const model: Model = { group, wheels: [], length: 4.5, width: 1.8, lights: [] };
+  const tailMat = mats.tail.clone();
+  const indMat = () => new THREE.MeshStandardMaterial({ color: '#c98a1a', emissive: '#ffa21a', emissiveIntensity: 0, roughness: 0.3 });
+  const model: Model = { group, wheels: [], length: 4.5, width: 1.8, lights: [], tailMat, indL: indMat(), indR: indMat() };
   const r = (k: number) => { const s = Math.sin(seed * 12.9898 + k * 78.233) * 43758.5453; return s - Math.floor(s); };
   const body: THREE.BufferGeometry[] = [];
   const trim: THREE.BufferGeometry[] = [];
@@ -178,7 +182,15 @@ export function buildModel(kind: Kind, seed: number): Model {
   add(trim, mats.matte);
   add(glassG.map((g) => { const ng = g.index ? g.toNonIndexed() : g; if (ng.attributes.uv) ng.deleteAttribute('uv'); return ng; }), mats.glass, false);
   add(heads, mats.head, false);
-  add(tails, mats.tail, false);
+  add(tails, tailMat, false);
+  // turn signals on the four corners (scooters: two at the handlebar, two at the tail)
+  const iy = kind === 'songthaew' ? 1.05 : kind === 'tuktuk' ? 0.7 : kind === 'scooter' ? 0.9 : 0.8;
+  const ix = kind === 'scooter' ? 0.2 : model.width / 2 - 0.08;
+  for (const [side, mat] of [[1, model.indL], [-1, model.indR]] as const) {
+    const geos = [box(0.1, 0.07, 0.05, V(side * ix, iy, model.length / 2 - 0.02)), box(0.1, 0.07, 0.05, V(side * ix, iy - 0.05, -model.length / 2 + 0.02))];
+    const g = mergeGeometries(geos.map((x) => (x.index ? x.toNonIndexed() : x)));
+    group.add(new THREE.Mesh(g, mat));
+  }
   glow(model, V(0, 0.05, model.length / 2));
   return model;
 }
@@ -258,8 +270,9 @@ export class Traffic {
   private cars: Car[] = [];
   private starts = new Map<string, number[]>();
   private night = 0;
+  private time = 0;
   /** horn callback (sound) */
-  onHorn: ((kind: Kind, dist: number) => void) | null = null;
+  onHorn: ((kind: Kind, dist: number, x?: number, z?: number) => void) | null = null;
   honks = 0;
 
   constructor(data: CityData, grid: CollisionGrid, centre: THREE.Vector2, high: boolean, closed?: (x: number, z: number) => boolean) {
@@ -345,24 +358,24 @@ export class Traffic {
     if (Math.abs(k - this.night) < 0.01) return;
     this.night = k;
     mats.head.emissiveIntensity = 0.2 + k * 3;
-    mats.tail.emissiveIntensity = 0.15 + k * 0.9;
     for (const c of this.cars) for (const l of c.model.lights) (l.material as THREE.MeshBasicMaterial).opacity = k * 0.55;
   }
 
   /** nearest engine for the soundscape */
-  nearest(p: THREE.Vector3): { kind: Kind; dist: number; speed: number } | null {
+  nearest(p: THREE.Vector3): { kind: Kind; dist: number; speed: number; x: number; z: number } | null {
     let best: Car | null = null, bd = Infinity;
     for (const c of this.cars) { const d = c.pos.distanceTo(p); if (d < bd) { bd = d; best = c; } }
-    return best ? { kind: best.kind, dist: bd, speed: best.speed } : null;
+    return best ? { kind: best.kind, dist: bd, speed: best.speed, x: best.pos.x, z: best.pos.z } : null;
   }
 
   stats() {
-    return { honks: this.honks, heading: this.cars.map((c) => +c.heading.toFixed(2)), vehicles: this.cars.length, lanes: this.lanes.length, kinds: this.cars.map((c) => c.kind), moving: this.cars.filter((c) => c.speed > 0.5).length, pos: this.cars.map((c) => [Math.round(c.pos.x), Math.round(c.pos.z), Math.round(c.speed * 10) / 10]) };
+    return { braking: this.cars.filter((c) => c.model.tailMat.emissiveIntensity > 1.5).length, signalling: this.cars.filter((c) => c.next >= 0 || c.model.indL.emissiveIntensity + c.model.indR.emissiveIntensity > 0).length, honks: this.honks, heading: this.cars.map((c) => +c.heading.toFixed(2)), vehicles: this.cars.length, lanes: this.lanes.length, kinds: this.cars.map((c) => c.kind), moving: this.cars.filter((c) => c.speed > 0.5).length, pos: this.cars.map((c) => [Math.round(c.pos.x), Math.round(c.pos.z), Math.round(c.speed * 10) / 10]) };
   }
 
   update(dt: number, cat: THREE.Vector3, people: Array<[number, number]>) {
     if (!this.cars.length || !(dt > 0)) return;
     dt = Math.min(dt, 0.1);
+    this.time += dt;
     const catV = new THREE.Vector2(cat.x, cat.z);
     for (const c of this.cars) {
       if (c.pos.distanceTo(cat) > 190) { this.respawn(c, catV, 80, 160); continue; }
@@ -393,16 +406,41 @@ export class Traffic {
       if (l.cut) want = Math.min(want, Math.max(2, (l.total - c.s) * 0.6)); // turning back at a barrier
       if (block < Infinity) want = Math.min(want, Math.max(0, (block - 1.5) * 1.2));
       c.speed += THREE.MathUtils.clamp(want - c.speed, -6 * dt, 2.5 * dt);
+      // brake lights when slowing or held
+      const braking = want < c.speed - 0.15 || (c.speed < 0.3 && block < 4);
+      c.model.tailMat.emissiveIntensity = 0.15 + this.night * 0.9 + (braking ? 1.8 : 0);
+      // turn signals: pick the next lane early and signal the way it turns (or a sharp bend in this one)
+      let turn = 0;
+      if (l.total - c.s < 18 && !l.cut) {
+        if (c.next < 0) c.next = this.chooseNext(c);
+        const nl = c.next >= 0 ? this.lanes[c.next] : null;
+        if (nl && nl.x.length > 1) {
+          const hEnd = Math.atan2(l.x[l.x.length - 1] - l.x[l.x.length - 2], l.z[l.z.length - 1] - l.z[l.z.length - 2]);
+          const k = Math.min(nl.x.length - 1, 3);
+          const hNext = Math.atan2(nl.x[k] - nl.x[0], nl.z[k] - nl.z[0]);
+          const d = Math.atan2(Math.sin(hNext - hEnd), Math.cos(hNext - hEnd));
+          if (Math.abs(d) > 0.5) turn = Math.sign(d);
+        }
+      }
+      if (!turn) {
+        const hFar = this.at(l, c.s + 14, ahead);
+        const d = Math.atan2(Math.sin(hFar - c.heading), Math.cos(hFar - c.heading));
+        if (Math.abs(d) > 0.6) turn = Math.sign(d);
+      }
+      const blink = (this.time * 1.6) % 1 < 0.5;
+      c.model.indL.emissiveIntensity = turn > 0 && blink ? 3 : 0;
+      c.model.indR.emissiveIntensity = turn < 0 && blink ? 3 : 0;
       if (c.speed < 0.2 && block < 3) {
         c.stopped += dt;
         // a cat sitting in the road gets a toot after a couple of seconds
-        if (isCat && c.stopped > 2.2 && c.honked <= 0) { c.honked = 5; this.honks++; this.onHorn?.(c.kind, c.pos.distanceTo(cat)); }
+        if (isCat && c.stopped > 2.2 && c.honked <= 0) { c.honked = 5; this.honks++; this.onHorn?.(c.kind, c.pos.distanceTo(cat), c.pos.x, c.pos.z); }
       } else c.stopped = 0;
       c.honked -= dt;
       // advance; at the end of the lane join the next one
       c.s += c.speed * dt;
       if (c.s >= l.total) {
-        const nxt = this.chooseNext(c);
+        const nxt = c.next >= 0 ? c.next : this.chooseNext(c);
+        c.next = -1;
         if (nxt < 0) { this.respawn(c, catV, 80, 160); continue; }
         c.s -= l.total; c.lane = nxt;
       }

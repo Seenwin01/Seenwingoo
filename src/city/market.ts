@@ -366,6 +366,8 @@ export function buildMarket(data: CityData, grid: CollisionGrid, town: Town, hig
     return g;
   };
   const bulbs: THREE.Vector3[] = [];
+  const burners: Array<{ p: THREE.Vector3; smoke: boolean }> = [];
+  const toWorld = (st: Stall, lx: number, y: number, lz: number) => { const yaw = Math.atan2(st.nx, st.nz); return V(st.x + lx * Math.cos(yaw) + lz * Math.sin(yaw), y, st.z - lx * Math.sin(yaw) + lz * Math.cos(yaw)); };
   for (const st of stalls) {
     const info = KINDS[st.kind];
     const [c1, c2] = info.canopy;
@@ -388,17 +390,20 @@ export function buildMarket(data: CityData, grid: CollisionGrid, town: Town, hig
     const pick = () => palette[Math.floor(r() * palette.length)];
     switch (st.kind) {
       case 'khaosoi': case 'padthai':
+        burners.push({ p: toWorld(st, -0.6, 1.25, 0.0), smoke: false });
         put(solid, CYL, st, -0.6, 0.98, 0.0, 0.55, 0.42, 0.55, '#b7b9bb'); // pot / wok stand
         put(glow, CYL, st, -0.6, 0.72, -0.5, 0.5, 0.06, 0.5, '#ff7a2a'); // burner
         for (let i = 0; i < (high ? 6 : 3); i++) put(solid, CYL, st, 0.1 + (i % 3) * 0.32, 0.82, 0.1 + Math.floor(i / 3) * 0.3, 0.24, 0.09, 0.24, st.kind === 'khaosoi' ? '#e3a23a' : '#f0d9a8');
         break;
       case 'saiua':
+        burners.push({ p: toWorld(st, -0.5, 1.05, 0.0), smoke: true });
         put(solid, BOX, st, -0.5, 0.9, 0.0, 0.9, 0.18, 0.5, dark); // grill
         put(glow, BOX, st, -0.5, 0.82, 0.0, 0.8, 0.04, 0.42, '#ff6a1a');
         for (let i = 0; i < (high ? 5 : 3); i++) put(solid, CYL, st, -0.8 + i * 0.15, 1.02, 0.0, 0.06, 0.6, 0.06, '#9a3b22', Math.PI / 2, 0, 0);
         for (let i = 0; i < 4; i++) put(solid, BOX, st, 0.3 + i * 0.2, 0.8, 0.2, 0.16, 0.06, 0.3, '#c9973c');
         break;
       case 'roti': case 'khanomkrok':
+        burners.push({ p: toWorld(st, -0.4, 1.0, 0.05), smoke: st.kind === 'khanomkrok' });
         put(solid, CYL, st, -0.4, 0.86, 0.05, 0.75, 0.16, 0.75, st.kind === 'roti' ? '#6b6e70' : dark);
         put(glow, CYL, st, -0.4, 0.78, 0.05, 0.6, 0.02, 0.6, '#ff7a2a');
         for (let i = 0; i < 5; i++) put(solid, BOX, st, 0.35 + (i % 3) * 0.25, 0.8, -0.05 + Math.floor(i / 3) * 0.3, 0.18, 0.08, 0.16, '#f2c14e');
@@ -639,6 +644,29 @@ export function buildMarket(data: CityData, grid: CollisionGrid, town: Town, hig
   // plaza → gate → street start
   if (town.plaza) { const s0 = sample(line, 6); aisles.push([town.plaza[0], town.plaza[1], line[0].x, line[0].y, s0.p.x, s0.p.y]); }
 
+  // ---- smoke from grills, steam from noodle pots (particles around the nearest burners) ----------
+  const NP = high ? 240 : 110;
+  const pPos = new Float32Array(NP * 3), pCol = new Float32Array(NP * 4);
+  const pVel = new Float32Array(NP * 3), pLife = new Float32Array(NP), pMax = new Float32Array(NP);
+  const pGeo = new THREE.BufferGeometry();
+  pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+  pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 4));
+  const puff = (() => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d')!;
+    const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(255,255,255,0.9)'); gr.addColorStop(0.5, 'rgba(255,255,255,0.35)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  })();
+  const smokeMat = new THREE.PointsMaterial({ size: 0.75, map: puff, vertexColors: true, transparent: true, depthWrite: false, sizeAttenuation: true });
+  const smoke = new THREE.Points(pGeo, smokeMat);
+  smoke.frustumCulled = false;
+  group.add(smoke);
+  const pSmoke = new Uint8Array(NP);
+  let pNext = 0, emitAcc = 0;
+
   let night = 0;
   let time = 0;
   return {
@@ -657,6 +685,32 @@ export function buildMarket(data: CityData, grid: CollisionGrid, town: Town, hig
     },
     update(dt, cat, collected) {
       time += dt;
+      // emit from the burners near the player
+      const active = burners.filter((b) => Math.hypot(b.p.x - cat.x, b.p.z - cat.z) < 38);
+      emitAcc += dt * active.length * 5;
+      while (emitAcc >= 1 && active.length) {
+        emitAcc -= 1;
+        const b = active[Math.floor(Math.random() * active.length)];
+        const i = pNext; pNext = (pNext + 1) % NP;
+        pPos[i * 3] = b.p.x + (Math.random() - 0.5) * 0.3; pPos[i * 3 + 1] = b.p.y; pPos[i * 3 + 2] = b.p.z + (Math.random() - 0.5) * 0.3;
+        pVel[i * 3] = 0.12 + (Math.random() - 0.5) * 0.1; pVel[i * 3 + 1] = 0.45 + Math.random() * 0.3; pVel[i * 3 + 2] = (Math.random() - 0.5) * 0.12;
+        pMax[i] = 2.2 + Math.random() * 1.6; pLife[i] = 0; pSmoke[i] = b.smoke ? 1 : 0;
+      }
+      if (!active.length) emitAcc = 0;
+      for (let i = 0; i < NP; i++) {
+        if (pMax[i] <= 0) { pCol[i * 4 + 3] = 0; continue; }
+        pLife[i] += dt;
+        const t = pLife[i] / pMax[i];
+        if (t >= 1) { pMax[i] = 0; pCol[i * 4 + 3] = 0; continue; }
+        pPos[i * 3] += pVel[i * 3] * dt; pPos[i * 3 + 1] += pVel[i * 3 + 1] * dt; pPos[i * 3 + 2] += pVel[i * 3 + 2] * dt;
+        pVel[i * 3 + 1] *= 1 - dt * 0.25; // slows as it cools
+        const a = Math.sin(Math.PI * Math.min(1, t * 1.4)) * (pSmoke[i] ? 0.5 : 0.35);
+        const c = pSmoke[i] ? 0.62 : 0.92;
+        // at night the smoke catches the stall light: a little warmer
+        pCol[i * 4] = c + night * 0.08; pCol[i * 4 + 1] = c + night * 0.02; pCol[i * 4 + 2] = c - night * 0.05; pCol[i * 4 + 3] = a;
+      }
+      (pGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      (pGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
       for (const mk of markers) {
         const done = collected.has(mk.st.stamp);
         mk.sp.visible = !done;

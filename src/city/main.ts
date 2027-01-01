@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Cat } from './cat';
 import { buildCity, CollisionGrid, treeSpots, type BuiltCity, type CityData } from './cityGeometry';
-import { buildTrees, loadHdriSky, loadPhotoSurfaces } from './photo';
+import { buildTrees, loadHdriSky, loadPhotoSurfaces, WIND } from './photo';
 import { dressTown, type Town } from './plaza';
 import { Atmosphere, type TimeOfDay } from './atmos';
 import { Crowd } from './people';
@@ -9,6 +9,9 @@ import { Traffic } from './vehicles';
 import { CitySound } from './audio';
 import { buildMarket, marketDefaultOn, type Market } from './market';
 import { MarketUI } from './marketUi';
+import { tileStatic } from './tiles';
+import { buildStreetDetails } from './streets';
+import { Dogs } from './dogs';
 import { KINDS as STALL_KINDS } from './market';
 const STALL_LABEL: Record<string, string> = Object.fromEntries(Object.entries(STALL_KINDS).map(([k, v]) => [k, v.label]));
 import { DustParticles, makeColorGradePass, setupSky } from './realism';
@@ -35,9 +38,30 @@ let quality: 'high' | 'low' = (() => {
 })();
 
 // ---------------------------------------------------------------------------
+// No WebGL (hardware acceleration off, very old browser, some remote/VM browsers): explain instead of a blank page
+// ---------------------------------------------------------------------------
+(() => {
+  let ok = false;
+  try {
+    const c = document.createElement('canvas');
+    ok = !!(c.getContext('webgl2') || c.getContext('webgl'));
+  } catch { ok = false; }
+  if (ok) return;
+  $('spinner').style.display = 'none';
+  $('loadTitle').textContent = 'เบราว์เซอร์นี้เปิดกราฟิก 3 มิติ (WebGL) ไม่ได้';
+  $('loadText').innerHTML = 'ลองเปิด <b>การเร่งความเร็วด้วยฮาร์ดแวร์</b> (Hardware acceleration) ในการตั้งค่าเบราว์เซอร์ แล้วเปิดหน้านี้ใหม่<br>หรือใช้ Chrome, Edge, Safari หรือ Firefox รุ่นล่าสุด<br>เกมกระดานในหน้าหลักยังเล่นได้ตามปกติ';
+  const retry = $('retryBtn');
+  retry.textContent = 'กลับหน้าเกม';
+  retry.style.display = 'inline-block';
+  retry.onclick = () => (location.href = '/');
+  throw new Error('WebGL not available');
+})();
+
+// ---------------------------------------------------------------------------
 // Renderer / scene
 // ---------------------------------------------------------------------------
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isTouch, powerPreference: 'high-performance' });
+renderer.info.autoReset = false; // counted per frame (several passes)
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.74;
@@ -45,7 +69,7 @@ renderer.shadowMap.type = THREE.PCFShadowMap;
 
 const scene = new THREE.Scene();
 // late-afternoon haze: fog matches the sky near the horizon
-scene.fog = new THREE.Fog('#d9d3c3', 140, 560);
+scene.fog = new THREE.Fog('#d9d3c3', 140, 480);
 
 const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 1500);
 /** signs & table rings: drawn after ambient occlusion / grading so they stay crisp and true-colour */
@@ -135,8 +159,8 @@ function applyQuality() {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality === 'high' ? 1.5 : 1));
   renderer.shadowMap.enabled = quality === 'high';
   sun.castShadow = quality === 'high';
-  (scene.fog as THREE.Fog).far = quality === 'high' ? 560 : 320;
-  camera.far = quality === 'high' ? 1500 : 700;
+  (scene.fog as THREE.Fog).far = quality === 'high' ? 480 : 320;
+  camera.far = quality === 'high' ? 520 : 360;
   camera.updateProjectionMatrix();
   $('qualityBtn').textContent = 'รายละเอียด: ' + (quality === 'high' ? 'สูง' : 'ประหยัด');
   scene.traverse((o) => {
@@ -256,6 +280,7 @@ window.addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (e.code === 'KeyE' || e.code === 'Enter') tryEnter();
   if (e.code === 'Escape') marketUi?.close();
+  if (e.code === 'KeyV' && !e.repeat) toggleView();
   if (e.code === 'Space' && !e.repeat) doJump();
   if (e.code === 'KeyF' && !e.repeat) startPounce();
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
@@ -264,6 +289,19 @@ window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 
 let camYaw = 0; // camera sits south of the cat, looking north over its back
+/** first-person (cat's-eye) view, toggled with V or the eye button */
+let firstPerson = false;
+function toggleView() {
+  firstPerson = !firstPerson;
+  $('viewBtn').classList.toggle('on', firstPerson);
+  $('viewBtn').textContent = firstPerson ? '👁 มุมแมว' : '🎥 มุมกล้อง';
+}
+/** stereo position of a sound at (x, z): -1 left … +1 right of the camera */
+function panOf(x: number, z: number) {
+  const dx = x - camera.position.x, dz = z - camera.position.z;
+  const d = Math.hypot(dx, dz) || 1;
+  return (dx * Math.cos(camYaw) - dz * Math.sin(camYaw)) / d;
+}
 let camPitch = 0.42;
 let camDistNow = 5.2; // after collision
 let camDist = 5.2; // close enough to see the cat's face and gait
@@ -328,6 +366,7 @@ runBtn.addEventListener('pointerup', () => (runHeld = false));
 runBtn.addEventListener('pointercancel', () => (runHeld = false));
 
 $('backBtn').addEventListener('click', () => (location.href = '/'));
+$('viewBtn').addEventListener('click', toggleView);
 $('qualityBtn').addEventListener('click', () => {
   quality = autoLowered ? 'high' : quality === 'high' ? 'low' : 'high';
   try {
@@ -345,9 +384,14 @@ let town: Town | null = null;
 let crowd: Crowd | null = null;
 let traffic: Traffic | null = null;
 let market: Market | null = null;
+let dogs: Dogs | null = null;
+/** walking-surface height: pavements, roads, the plaza */
+let groundAt: (x: number, z: number) => number = () => 0;
+let groundY = 0;
+let setPuddles: (k: number) => void = () => {};
 let marketUi: MarketUI | null = null;
 /** solid for the cat: buildings, walls, trees, poles, water — and people */
-const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r));
+const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r));
 const cat = new Cat();
 scene.add(cat.root);
 let city: BuiltCity | null = null;
@@ -526,7 +570,9 @@ let frames = 0, fpsT = 0, fps = 0;
 let simTime = 0;
 const camTarget = new THREE.Vector3();
 
+let firstFrame = true;
 function tick() {
+  if (firstFrame) { firstFrame = false; requestAnimationFrame(() => { mark('firstFrame'); if (DEBUG) (window as unknown as Record<string, unknown>).__cityLoad = loadMarks; }); }
   const realDt = clock.getDelta();
   // cap long stalls (tab switch) but keep slow devices walking at true speed
   const dt = Math.min(0.25, Math.max(realDt, 0.001)); // never 0: speeds are distance / dt
@@ -615,12 +661,18 @@ function tick() {
     lastVel.set(p.x - ox, p.z - oz).divideScalar(dt);
   }
   cat.root.rotation.y = heading;
-  cat.root.position.y = catY;
+  // step up onto kerbs / pavements smoothly
+  groundY += (groundAt(cat.root.position.x, cat.root.position.z) - groundY) * Math.min(1, dt * 14);
+  cat.root.position.y = groundY + catY;
   cat.update(dt, moved, { crouch: stalking && !airborne, windup: windup >= 0, airborne, pounce: airPounce, vy, landing: landT });
   // pigeons read a leaping cat as a fast one
   town?.update(dt, cat.root.position, airborne || windup >= 0 ? Math.max(moved, 6) : moved);
   atmos.update(dt, camera, cat.root.position);
+  WIND.time.value += dt;
+  setPuddles(atmos.wet);
+  WIND.strength.value = 1 + atmos.rainAmt * 1.6;
   crowd?.update(dt, cat.root.position, moved, atmos.rainAmt);
+  dogs?.update(dt, cat.root.position, moved > 4.5 || airborne || windup >= 0);
   if (market) {
     market.setNight(atmos.night);
     // market murmur: loudest among the stalls
@@ -631,7 +683,8 @@ function tick() {
   if (traffic) {
     traffic.update(dt, cat.root.position, crowd ? crowd.positions() : []);
     traffic.setNight(atmos.night);
-    sound.setEngine(traffic.nearest(cat.root.position));
+    const ne = traffic.nearest(cat.root.position);
+    sound.setEngine(ne ? { ...ne, pan: panOf(ne.x, ne.z) } : null);
   }
   sound.update(atmos.time, atmos.rainAmt);
   if (town) {
@@ -643,7 +696,7 @@ function tick() {
 
   // camera follows behind, gently
   const p = cat.root.position;
-  camTarget.lerp(new THREE.Vector3(p.x, 0.6 + catY * 0.5, p.z), Math.min(1, dt * 8));
+  camTarget.lerp(new THREE.Vector3(p.x, 0.6 + groundY + catY * 0.5, p.z), Math.min(1, dt * 8));
   // camera collision: march from the cat towards the camera and stop just before a wall or building
   let allowed = camDist;
   if (grid) {
@@ -662,6 +715,15 @@ function tick() {
     camTarget.z + Math.cos(camYaw) * cd
   );
   camera.lookAt(camTarget.x, camTarget.y + 0.3, camTarget.z);
+  cat.root.visible = !firstPerson;
+  if (firstPerson) {
+    // the cat's own eyes: low, just above the nose, looking where the camera faces
+    const fx = -Math.sin(camYaw), fz = -Math.cos(camYaw);
+    const eyeY = groundY + catY + (stalking ? 0.32 : 0.5);
+    camera.position.set(p.x + Math.sin(heading) * 0.42, eyeY, p.z + Math.cos(heading) * 0.42);
+    const pitch = THREE.MathUtils.clamp(0.3 - camPitch, -0.9, 0.7);
+    camera.lookAt(camera.position.x + fx, eyeY + Math.tan(pitch), camera.position.z + fz);
+  }
 
   // sun & shadow box follow the player
   sun.position.set(p.x + sunDir.x * 200, sunDir.y * 200, p.z + sunDir.z * 200);
@@ -704,6 +766,10 @@ function tick() {
   }
 
   drawMini(p.x, p.z, heading);
+  // draw only as far as the fog lets you see (night and rain are much shorter)
+  const farWant = Math.min(quality === 'high' ? 520 : 360, (scene.fog as THREE.Fog).far + 30);
+  if (Math.abs(camera.far - farWant) > 5) { camera.far = farWant; camera.updateProjectionMatrix(); }
+  renderer.info.reset();
   if (composer) composer.render(dt);
   else {
     renderer.render(scene, camera);
@@ -721,11 +787,14 @@ function tick() {
     w.__cityBlocked = (x: number, z: number) => grid?.blocked(x, z, 0.45);
     w.__cityTeleport = (x: number, z: number) => { p.x = x; p.z = z; camTarget.set(x, 0.6, z); };
     w.__cityCam = (yaw: number, pitch: number, dist: number) => { camYaw = yaw; camPitch = pitch; camDist = dist; };
+    w.__cityView = toggleView;
     w.__cityKiosks = kiosks.map((k) => [k.pos.x, k.pos.z, k.label]);
   }
   requestAnimationFrame(tick);
 }
 
+const loadMarks: Array<[string, number]> = [];
+const mark = (name: string) => loadMarks.push([name, Math.round(performance.now())]);
 async function start() {
   const loading = $('loading');
   const retry = $('retryBtn');
@@ -743,11 +812,14 @@ async function start() {
     return;
   }
   $('loadText').textContent = 'กำลังโหลดพื้นผิวจากภาพถ่ายจริง...';
+  mark('data');
   const photo = await photoJob;
+  mark('photo');
   $('loadText').textContent = `กำลังสร้างอาคาร ${data.b.length.toLocaleString('th-TH')} หลัง และถนน ${data.r.length.toLocaleString('th-TH')} เส้น...`;
   await new Promise((r) => setTimeout(r, 30));
 
   city = buildCity(data, quality, photo);
+  mark('city');
   scene.add(city.group);
   grid = new CollisionGrid(city);
   $('placeName').textContent = data.name;
@@ -770,6 +842,14 @@ async function start() {
 
   // gate plaza, shop fronts, power poles + cables, pigeons
   town = dressTown(data, city, grid, quality === 'high', photo, new THREE.Vector2(spawn.x, spawn.y));
+  mark('town');
+  // lane markings, zebra crossings, kerbs, pavements, manholes
+  const streets = buildStreetDetails(data, grid, town, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high');
+  scene.add(streets.group);
+  groundAt = streets.ground;
+  setPuddles = streets.setWet;
+  if (DEBUG) (window as unknown as Record<string, unknown>).__cityStreets = { ...streets.stats, ground: streets.ground };
+  mark('streets');
   scene.add(town.group);
   atmos.setTown(town, [city.group, town.group]);
   // people on the pavements
@@ -785,12 +865,21 @@ async function start() {
       $('timeBtn').textContent = TIME_LABEL.sunset;
     }
   }
+  mark('market');
   crowd = new Crowd(data, grid, town, quality === 'high', new THREE.Vector2(spawn.x, spawn.y), market ?? undefined);
+  crowd.ground = streets.ground;
+  // soi dogs asleep in front of the shops
+  dogs = new Dogs(grid, town, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high' ? 6 : 4,
+    (x, z) => !!market?.hit(x, z, 1.2) || kiosks.some((k) => Math.hypot(k.pos.x - x, k.pos.z - z) < 4) || Math.hypot(spawn.x - x, spawn.y - z) < 6, streets.ground);
+  dogs.onBark = (dist, x, z) => sound.bark(dist, panOf(x, z));
+  scene.add(dogs.group);
+  if (DEBUG) (window as unknown as Record<string, unknown>).__cityDogs = () => dogs?.stats();
+  mark('crowd');
   scene.add(crowd.group);
   if (DEBUG) { (window as unknown as Record<string, unknown>).__cityCrowd = () => crowd?.stats(); (window as unknown as Record<string, unknown>).__cityCrowdObj = crowd; }
   // traffic: rot daeng, tuk-tuks, scooters, cars — driving on the left
   traffic = new Traffic(data, grid, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high', market ? market.closed : undefined);
-  traffic.onHorn = (kind, dist) => sound.horn(kind, dist);
+  traffic.onHorn = (kind, dist, x, z) => sound.horn(kind, dist, x !== undefined && z !== undefined ? panOf(x, z) : 0);
   scene.add(traffic.group);
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityTraffic = () => traffic?.stats();
   if (DEBUG) {
@@ -808,6 +897,20 @@ async function start() {
     w.__cityAtmos = () => ({ time: atmos.time, rain: atmos.rain, rainAmt: atmos.rainAmt, wet: atmos.wet });
   }
 
+  // cut the big merged meshes into 64 m tiles: the renderer then skips what's off-screen or outside the shadow box
+  if (city.waterLow) city.waterLow.userData.noTile = true;
+  if (city.waterHigh) city.waterHigh.userData.noTile = true;
+  mark('traffic');
+  const noTile = DEBUG && new URLSearchParams(location.search).has('notile');
+  const tiled = noTile ? [] : [tileStatic(city.group), tileStatic(town.group), tileStatic(streets.group), market ? tileStatic(market.group) : { split: 0, tiles: 0 }];
+  if (DEBUG) {
+    const w = window as unknown as Record<string, unknown>;
+    w.__cityTiles = tiled;
+    w.__cityScene = scene;
+    w.__cityInfo = () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, geometries: renderer.info.memory.geometries, far: camera.far });
+  }
+
+  mark('tiles');
   // trees (kept clear of the spawn point, the game tables and the open plaza)
   const spots = treeSpots(data, grid, [[spawn.x, spawn.y, 13], ...(town.plaza ? [town.plaza] : []), ...(market ? market.keepClear : [])]);
   grid.addTrees(spots);
@@ -845,9 +948,14 @@ async function start() {
     labels.push({ sprite: sp, pos: sp.position });
   }
 
+  mark('trees+labels');
   drawMiniBase(data, city);
   setupComposer();
   applyQuality();
+  // compile every shader up front (in parallel where the browser can), so the first frames don't stall
+  $('loadText').textContent = 'กำลังเตรียมกราฟิก...';
+  try { await renderer.compileAsync(scene, camera); await renderer.compileAsync(uiScene, camera); } catch { /* older browsers: compile on first frame */ }
+  mark('compile');
   loading.style.display = 'none';
   if (DEBUG) console.log('city ready', city.counts, Math.round(performance.now() - t0) + 'ms');
   canvas.focus();

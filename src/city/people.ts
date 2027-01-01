@@ -150,6 +150,10 @@ function sarongPattern(base: THREE.Color, t: number) {
 export type Pose = 'walk' | 'idle' | 'browse' | 'photo' | 'look';
 
 export class Person {
+  mesh!: THREE.SkinnedMesh;
+  private high = false;
+  /** only people near the player cast shadows (they are cheap to draw but expensive to shadow) */
+  setShadow(on: boolean) { const v = on && this.high; if (this.mesh.castShadow !== v) this.mesh.castShadow = v; }
   readonly root = new THREE.Group();
   readonly rig = new THREE.Group();
   readonly look: Look;
@@ -332,9 +336,13 @@ export class Person {
     const skel = new THREE.Skeleton(bones);
     const mesh = new THREE.SkinnedMesh(geo, mat);
     mesh.castShadow = high;
-    mesh.frustumCulled = false;
+    // cull with a fixed body-sized sphere (animation stays inside it) instead of never culling
+    mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.25);
+    mesh.frustumCulled = true;
     this.rig.add(mesh);
     mesh.bind(skel);
+    this.mesh = mesh;
+    this.high = high;
 
     // props: umbrella (in rain) and phone (taking photos)
     this.umbrella = new THREE.Group();
@@ -554,6 +562,8 @@ export class Crowd {
   readonly group = new THREE.Group();
   private agents: Agent[] = [];
   private vendors: Array<{ p: Person; stall: number }> = [];
+  /** walking-surface height (pavements are raised) */
+  ground: ((x: number, z: number) => number) | null = null;
   private vendorTimer = 0;
   private paths: Path[];
   private vertexCells = new Map<string, Array<[number, number]>>();
@@ -622,6 +632,7 @@ export class Crowd {
       a.mode = 'walk'; a.timer = 0;
       this.pointOf(a, a.pos);
       a.p.root.position.copy(a.pos);
+      if (this.ground) a.p.root.position.y = this.ground(a.pos.x, a.pos.z);
       return;
     }
   }
@@ -762,7 +773,9 @@ export class Crowd {
       if (a.mode === 'walk') this.pointOf(a, a.pos);
       const moved = a.mode === 'walk' ? prev.distanceTo(a.pos) / dt : 0;
       a.p.root.position.copy(a.pos);
+      if (this.ground) a.p.root.position.y = this.ground(a.pos.x, a.pos.z);
       a.p.root.rotation.y = a.heading;
+      a.p.setShadow(dCat < 35);
       // far people animate every other frame (they're small on screen)
       if (dCat < 70 || this.frame % 2 === 0) a.p.update(dCat < 70 ? dt : dt * 2, Math.min(moved, 2.2), a.mode, a.lookAt, umbrella);
     }
