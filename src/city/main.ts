@@ -12,6 +12,8 @@ import { MarketUI } from './marketUi';
 import { Business } from './business';
 import { buildPark, type Park } from './activity';
 import { Games } from './games';
+import { Jobs } from './jobs';
+import { installJobs2 } from './jobs2';
 import { Fx } from './fx';
 import { CameraRig } from './camrig';
 import { COATS } from './catfur';
@@ -296,8 +298,9 @@ window.addEventListener('keydown', (e) => {
   // typing a price into a panel: don't walk the cat or press E
   if ((e.target as HTMLElement | null)?.tagName === 'INPUT') return;
   keys.add(e.code);
+  if (/^Digit[1-4]$/.test(e.code) && jobs?.key(Number(e.code.slice(5)))) { e.preventDefault(); return; }
   if (e.code === 'KeyE' || e.code === 'Enter') tryEnter();
-  if (e.code === 'Escape') { marketUi?.close(); bizUi?.close(); games?.close(); }
+  if (e.code === 'Escape') { marketUi?.close(); bizUi?.close(); games?.close(); jobs?.close(); }
   if (e.code === 'KeyV' && !e.repeat) toggleView();
   if (e.code === 'Space' && !e.repeat) doJump();
   if (e.code === 'KeyF' && !e.repeat) startPounce();
@@ -412,6 +415,8 @@ let signals: Signals | null = null;
 let templeHit: (x: number, z: number, r: number) => boolean = () => false;
 let props: ReturnType<typeof buildProps> | null = null;
 let games: Games | null = null;
+let jobs: Jobs | null = null;
+let catHidden = false;
 /** walking-surface height: pavements, roads, the plaza */
 let groundAt: (x: number, z: number) => number = () => 0;
 let groundY = 0;
@@ -426,7 +431,7 @@ let bizUi: BusinessUI | null = null;
 let nearPlot: ReturnType<Business['nearest']> = null;
 let visitSoundT = 0;
 /** solid for the cat: buildings, walls, trees, poles, water — and people */
-const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r) || !!props?.hit(x, z, r) || !!business?.hit(x, z, r) || !!park?.hit(x, z, r) || !!games?.hit(x, z, r));
+const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r) || !!props?.hit(x, z, r) || !!business?.hit(x, z, r) || !!park?.hit(x, z, r) || !!games?.hit(x, z, r) || !!jobs?.hit(x, z, r));
 // a long-haired Persian: fur shells (more layers = fuller coat)
 const cat = new Cat(quality === 'high' ? 14 : isTouch ? 7 : 10);
 {
@@ -442,6 +447,7 @@ const cat = new Cat(quality === 'high' ? 14 : isTouch ? 7 : 10);
 scene.add(cat.root);
 $('shopBtn').addEventListener('click', () => games?.openShop());
 $('gamesBtn').addEventListener('click', () => games?.openGames());
+$('jobsBtn').addEventListener('click', () => jobs?.openPanel());
 /** put the cat somewhere (the games' "take me there" and the race start) */
 function teleport(x: number, z: number, h: number) {
   const f = findFree(x, z);
@@ -457,8 +463,10 @@ const labels: Array<{ sprite: THREE.Sprite; pos: THREE.Vector3 }> = [];
 let nearKiosk: Kiosk | null = null;
 
 function tryEnter() {
+  if (jobs?.busy()) { jobs.interact(); return; }
   if (nearKiosk) location.href = '/';
   else if (games?.prompt()) games.interact();
+  else if (jobs?.prompt()) jobs.interact();
   else if (nearDrum && park) { park.beat(); sound.drum(1); fx.drum(park.drum.x, 0.6, park.drum.y); bizUi?.toast('🥁 ตึง! ตึง! กลองสะบัดชัย', 1.4); }
   else if (marketUi?.near && !marketUi.open) marketUi.openNear();
   else if (nearPlot && bizUi) bizUi.openPlot(nearPlot);
@@ -537,6 +545,13 @@ function drawMini(px: number, pz: number, heading: number) {
     miniCtx.arc(W / 2 + (sx2 - px) * k, W / 2 + (sz2 - pz) * k, 5, 0, Math.PI * 2);
     miniCtx.fill();
     miniCtx.stroke();
+  }
+  // where to go: the job's next stop (green) and the race's next checkpoint (yellow)
+  for (const [tg, col] of [[jobs?.target(), '#4fd16b'], [games?.target(), '#ffd84a']] as const) {
+    if (!tg) continue;
+    const mx = Math.max(6, Math.min(W - 6, W / 2 + (tg.x - px) * k)), mz = Math.max(6, Math.min(W - 6, W / 2 + (tg.y - pz) * k));
+    miniCtx.fillStyle = col; miniCtx.strokeStyle = '#102010'; miniCtx.lineWidth = 2;
+    miniCtx.beginPath(); miniCtx.moveTo(mx, mz - 7); miniCtx.lineTo(mx + 6, mz); miniCtx.lineTo(mx, mz + 7); miniCtx.lineTo(mx - 6, mz); miniCtx.closePath(); miniCtx.fill(); miniCtx.stroke();
   }
   // business game: your shops in gold, shops for sale in red
   for (const sh of business?.st.shops ?? []) {
@@ -622,14 +637,14 @@ let landT = 0;
 let crouchToggle = false;
 const crouching = () => keys.has('KeyC') || keys.has('ControlLeft') || crouchToggle;
 function doJump() {
-  if (airborne || windup >= 0) return;
+  if (airborne || windup >= 0 || jobs?.vehicle()) return;
   if (crouching()) { startPounce(); return; } // from a crouch, jump = pounce
   airborne = true; airPounce = false;
   vy = 5.8; // ≈1 m high
   airVel.copy(lastVel);
 }
 function startPounce() {
-  if (airborne || windup >= 0) return;
+  if (airborne || windup >= 0 || jobs?.vehicle()) return;
   windup = 0;
 }
 let frames = 0, fpsT = 0, fps = 0;
@@ -662,7 +677,8 @@ function tick() {
   const mag = Math.min(1, Math.hypot(ix, iz));
   const running = keys.has('ShiftLeft') || keys.has('ShiftRight') || runHeld || Math.hypot(joyVec.x, joyVec.y) > 0.95;
   const stalking = crouching();
-  const maxSpeed = windup >= 0 || games?.frozen() || games?.panelOpen ? 0 : stalking ? 1.0 : running ? 7 * (games?.speedMul() ?? 1) : 2.4 * (landT > 0.5 ? 0.5 : 1);
+  const veh = jobs?.vehicle();
+  const maxSpeed = veh ? (running ? veh.run : veh.speed) : windup >= 0 || games?.frozen() || games?.panelOpen || jobs?.panelOpen ? 0 : stalking ? 1.0 : running ? 7 * (games?.speedMul() ?? 1) : 2.4 * (landT > 0.5 ? 0.5 : 1);
   let moved = 0;
   lastVel.set(0, 0);
   if (windup >= 0) {
@@ -715,7 +731,7 @@ function tick() {
     diff = Math.atan2(Math.sin(diff), Math.cos(diff));
     heading += diff * Math.min(1, dt * 10);
     const p = cat.root.position;
-    const r = 0.32;
+    const r = veh ? veh.radius : 0.32;
     const lim = (data?.half ?? 300) + 40;
     const inBounds = (x: number, z: number) => Math.abs(x) < lim && Math.abs(z) < lim;
     const ox = p.x, oz = p.z;
@@ -801,7 +817,7 @@ function tick() {
     rig.update(dt, camOrbit, camYaw, camPitch, camDist, camEye, camLook, camSnap);
     camSnap = false;
   }
-  cat.root.visible = rig.firstPersonAmount < 0.6;
+  cat.root.visible = rig.firstPersonAmount < 0.6 && !catHidden;
 
   clouds.update(dt, camera, sunDir, atmos.night, atmos.time === 'sunset', atmos.rainAmt);
   composer?.setNight(atmos.night);
@@ -830,6 +846,7 @@ function tick() {
     nearDrum = !nearKiosk && Math.hypot(park.drum.x - p.x, park.drum.y - p.z) < 1.7;
   }
   games?.update(dt, { pos: p, airborne, catY, heading });
+  jobs?.update(dt, { pos: p, airborne, crouch: stalking, heading, speed: moved });
   // business game: run any game hours that passed, the shop front the cat stands at
   if (business && bizUi) {
     business.update({ rain: atmos.rainAmt, market: !!market });
@@ -846,12 +863,17 @@ function tick() {
     $('promptText').innerHTML = `<b>${nearKiosk.label}</b><br>${isTouch ? 'แตะปุ่มเพื่อเข้าเล่น' : 'กด E หรือคลิกปุ่มเพื่อเข้าเล่น'}`;
     $('enterBtn').textContent = 'เข้าเล่น';
     prompt.style.display = 'block';
+  } else if (jobs?.prompt()) {
+    const jp = jobs.prompt()!;
+    $('promptText').innerHTML = `${jp.html}<br>${isTouch ? 'แตะปุ่ม' : 'กด E หรือคลิกปุ่ม'}`;
+    $('enterBtn').textContent = jp.btn;
+    prompt.style.display = 'block';
   } else if (games?.prompt()) {
     const gp = games.prompt()!;
     $('promptText').innerHTML = `${gp.html}<br>${isTouch ? 'แตะปุ่มเพื่อเริ่ม' : 'กด E หรือคลิกปุ่มเพื่อเริ่ม'}`;
     $('enterBtn').textContent = gp.btn;
     prompt.style.display = 'block';
-  } else if (nearDrum) {
+  } else if (nearDrum && !jobs) {
     $('promptText').innerHTML = `<b>🥁 กลองสะบัดชัย</b><br>${isTouch ? 'แตะปุ่มเพื่อตีกลอง' : 'กด E หรือคลิกปุ่มเพื่อตีกลอง'}`;
     $('enterBtn').textContent = 'ตีกลอง';
     prompt.style.display = 'block';
@@ -1032,10 +1054,30 @@ async function start() {
           uiScene.add(sp);
           labels.push({ sprite: sp, pos: sp.position });
         },
-        teleport,
+        teleport, zone: AREA,
       });
       if (DEBUG) (window as unknown as Record<string, unknown>).__cityGames = games;
     } catch (e) { console.warn('mini-games unavailable', e); games = null; }
+    try {
+      jobs = new Jobs({
+        scene, grid: g2, town: tw, ground: (x, z) => groundAt(x, z), solid: (x, z, r) => staticSolid(x, z, r) || !!games?.hit(x, z, r), sound, fx, high: quality === 'high', touch: isTouch,
+        spawn: new THREE.Vector2(spawn.x, spawn.y), night: () => atmos.night, drum: park ? park.drum.clone() : null, zone: AREA, data,
+        camDir: () => new THREE.Vector2(-Math.sin(camYaw), -Math.cos(camYaw)), hideCat: (hd) => { catHidden = hd; },
+        addLabel: (text, x, y, z, bg) => {
+          const sp = textSprite(text, { size: 34, fg: '#ffffff', bg });
+          sp.userData.ratio = sp.scale.x / sp.scale.y;
+          sp.position.set(x, y, z);
+          uiScene.add(sp);
+          labels.push({ sprite: sp, pos: sp.position });
+        },
+      });
+      const pk2 = park;
+      (jobs as unknown as { onBeat?: () => void }).onBeat = () => pk2?.beat();
+      jobs.updateChip();
+      const j2 = installJobs2(jobs);
+      if (games) { games.onTravel = () => { if (j2.stop) { games!.close(); j2.openTravel(); } }; games.onFestival = () => { games!.close(); j2.openFestival(); }; }
+      if (DEBUG) (window as unknown as Record<string, unknown>).__cityJobs = jobs;
+    } catch (e) { console.warn('jobs unavailable', e); jobs = null; }
   }
   // business game: rentable shophouse bays, signs of every business, customers from the crowd
   {

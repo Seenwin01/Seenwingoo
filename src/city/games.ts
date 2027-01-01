@@ -20,6 +20,7 @@ import type { CollisionGrid } from './cityGeometry';
 import type { Town } from './plaza';
 import type { CitySound } from './audio';
 import type { Fx } from './fx';
+import { cityEvents } from './events';
 
 export interface GameHost {
   scene: THREE.Scene;
@@ -37,6 +38,7 @@ export interface GameHost {
   spawn: THREE.Vector2;
   addLabel: (text: string, x: number, y: number, z: number, bg: string) => void;
   teleport: (x: number, z: number, heading: number) => void;
+  zone: string;
 }
 export interface CatState { pos: THREE.Vector3; airborne: boolean; catY: number; heading: number }
 
@@ -47,7 +49,7 @@ function load<T>(key: string, fallback: T): T {
   try { const v = localStorage.getItem(key); return v === null ? fallback : (JSON.parse(v) as T); } catch { return fallback; }
 }
 function save(key: string, v: unknown) { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* private mode */ } }
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString('sv');
 
 // ---------------------------------------------------------------------------------------------------------------
 // rivals and shop items
@@ -371,7 +373,20 @@ export class Games {
   private toastT = 0;
   private near: 'race' | 'fish' | null = null;
   private time = 0;
+  private hostHeading = 0;
   panelOpen = false;
+  onTravel: (() => void) | null = null;
+  onFestival: (() => void) | null = null;
+  /** false where no running track fits (no open square) */
+  enabled = true;
+  // racing friends online (a relay room on the server)
+  private ws: WebSocket | null = null;
+  private room = '';
+  private myId = 0;
+  private peers = new Map<number, { name: string; coat: string; cat: Cat; x: number; z: number; h: number; s: number; p: number; fin: number }>();
+  private online = false;
+  private sendT = 0;
+  private myName = load<string>('city_racer_name', `แมว${Math.floor(100 + Math.random() * 900)}`);
 
   constructor(private host: GameHost) {
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
@@ -393,6 +408,9 @@ export class Games {
     this.buildTrack();
     this.buildButterflies();
     this.applyWear();
+    save('city_racer_name', this.myName);
+    const code = new URLSearchParams(location.search).get('race');
+    if (code && this.enabled) setTimeout(() => { this.connect(code); this.openOnline(); }, 1500);
   }
 
   // ---- building ---------------------------------------------------------------------------------------------
@@ -405,7 +423,7 @@ export class Games {
     const h = this.host;
     const pl = h.town.plaza;
     const c0 = pl ? new THREE.Vector2(pl[0], pl[1]) : (h.parkCentre ?? h.spawn).clone();
-    const R = pl ? pl[2] : 18;
+    const R = pl ? pl[2] : 36;
     // the open, car-free part of the square: centre the loop on the middle of it
     const open: THREE.Vector2[] = [];
     for (let x = -R; x <= R; x += 1.5) for (let z = -R; z <= R; z += 1.5) {
@@ -452,6 +470,7 @@ export class Games {
     for (let k = 1; k <= N; k++) this.cum.push(this.cum[k - 1] + this.route[k - 1].distanceTo(this.route[k % N]));
     this.loopLen = this.cum[N];
     this.laps = Math.max(2, Math.min(4, Math.round(170 / this.loopLen)));
+    if (this.loopLen < 35) { this.enabled = false; this.start.set(1e6, 1e6); this.fishSpot.set(1e6, 1e6); return; }
     this.start.copy(this.route[0]);
     const d0 = this.route[1].clone().sub(this.route[0]);
     this.startHeading = Math.atan2(d0.x, d0.y);
@@ -689,7 +708,8 @@ export class Games {
     }).join('');
     const snack = this.snacks > 0 ? `🐟 มีปลาทูแห้ง ${this.snacks} ชิ้น (จะกินก่อนออกตัว วิ่งเร็วขึ้น 8%)` : 'ยังไม่มีปลาทูแห้ง (ซื้อที่ 🛍️ ร้านของแมว)';
     this.open(`<h3>🏁 ท้าวิ่งแข่ง · ${this.laps} รอบสนาม (${Math.round(this.loopLen * this.laps)} ม.)</h3>
-      <div class="sub">วิ่งผ่านวงแหวนสีทองตามลำดับ กด Shift (หรือดันจอยสุด) เพื่อวิ่งเร็ว<br>${snack}</div>${rows}`);
+      <div class="sub">วิ่งผ่านวงแหวนสีทองตามลำดับ กด Shift (หรือดันจอยสุด) เพื่อวิ่งเร็ว<br>${snack}</div>${rows}
+      <div class="row"><div>🌐 <b>แข่งกับเพื่อนออนไลน์</b><small>สร้างห้องแล้วส่งลิงก์ให้เพื่อน (สูงสุด 4 ตัว) · ที่ 1 ได้ 150 🪙</small></div><button class="btn gold" data-a="online">สร้างห้อง</button></div>`);
   }
 
   openShop() {
@@ -709,9 +729,11 @@ export class Games {
   openGames() {
     const wins = this.won.size;
     this.open(`<h3>🏆 มินิเกมหาเงิน</h3><div class="sub">เงินในเกมใช้ซื้อของใน 🛍️ ร้านของแมว และเปิดร้านในเกมธุรกิจ</div>
-      <div class="row"><div><b>🏁 วิ่งแข่ง</b><small>ท้าคู่แข่ง 5 ตัว (หมา 2 แมว 3) · ชนะแล้ว ${wins}/5 · รางวัล 80–800 🪙</small></div><button class="btn gold" data-a="goRace">ไปที่สนาม</button></div>
-      <div class="row"><div><b>🐟 เก็บปลาทู</b><small>60 วินาที ตัวละ 8 🪙 · ครบ 12 ตัวโบนัส 100 🪙</small></div><button class="btn gold" data-a="goFish">ไปที่ร้านปลา</button></div>
+      <div class="row"><div><b>🏁 วิ่งแข่ง</b><small>ท้าคู่แข่ง 5 ตัว (หมา 2 แมว 3) · ชนะแล้ว ${wins}/5 · รางวัล 80–800 🪙</small></div><button class="btn gold" data-a="goRace" ${this.enabled ? '' : 'disabled'}>${this.enabled ? 'ไปที่สนาม' : 'ไม่มีในย่านนี้'}</button></div>
+      <div class="row"><div><b>🐟 เก็บปลาทู</b><small>60 วินาที ตัวละ 8 🪙 · ครบ 12 ตัวโบนัส 100 🪙</small></div><button class="btn gold" data-a="goFish" ${this.enabled ? '' : 'disabled'}>${this.enabled ? 'ไปที่ร้านปลา' : 'ไม่มีในย่านนี้'}</button></div>
       <div class="row"><div><b>🦋 จับผีเสื้อ</b><small>กระโดดหรือตะครุบผีเสื้อที่ลานกิจกรรม ตัวละ 15 🪙 · จับได้แล้ว ${this.caught} ตัว</small></div></div>
+      <div class="row"><div><b>🚐 ไปย่านอื่น</b><small>นั่งรถแดงไปกาดหลวง วัดเจดีย์หลวง หรือแจ่งศรีภูมิ · 20 🪙</small></div><button class="btn gold" data-a="travel">ดูเส้นทาง</button></div>
+      <div class="row"><div><b>🏮 เทศกาลยี่เป็ง</b><small>ปล่อยโคมลอย ลอยกระทง ท้องฟ้าเต็มไปด้วยโคม</small></div><button class="btn gold" data-a="festival">เข้าร่วม</button></div>
       <div class="row"><div><b>⚽ ยิงตะกร้อ</b><small>ที่ลานกิจกรรม ลูกละ 20 🪙 (วันละ 25 ลูก) · วันนี้ ${this.goalDay.day === today() ? this.goalDay.n : 0}/25</small></div></div>`);
   }
 
@@ -724,6 +746,12 @@ export class Games {
     else if (a === 'buy') this.buy(id);
     else if (a === 'wear') this.toggleWear(id);
     else if (a === 'goRace') { this.close(); this.host.teleport(this.start.x - Math.sin(this.startHeading) * 3, this.start.y - Math.cos(this.startHeading) * 3, this.startHeading); }
+    else if (a === 'online') { if (!this.ws) this.connect(Math.random().toString(36).slice(2, 8).toUpperCase()); this.openOnline(); }
+    else if (a === 'ostart') { this.wsSend({ t: 'start' }); }
+    else if (a === 'copy') { const link = this.shareLink(); void navigator.clipboard?.writeText(link).then(() => this.toast('คัดลอกลิงก์แล้ว ส่งให้เพื่อนได้เลย', 1.8), () => this.toast(link, 4)); }
+    else if (a === 'oleave') { this.disconnect(); this.close(); }
+    else if (a === 'travel') this.onTravel?.();
+    else if (a === 'festival') this.onFestival?.();
     else if (a === 'goFish') { this.close(); this.host.teleport(this.fishSpot.x + 1.6, this.fishSpot.y + 1.6, 0); }
   }
 
@@ -731,6 +759,7 @@ export class Games {
     const it = ITEMS.find((i) => i.id === id);
     if (!it || !wallet.spend(it.price)) return;
     this.host.sound.stamp();
+    cityEvents.note('buy');
     if (it.slot === 'snack') { this.snacks++; save('city_snacks', this.snacks); }
     else { this.owned.add(id); save('city_cat_items', [...this.owned]); this.wear[it.slot] = id; save('city_cat_wear', this.wear); this.applyWear(); }
     this.toast(`ซื้อ <b>${it.name}</b> แล้ว`, 1.8);
@@ -760,6 +789,7 @@ export class Games {
     wallet.add(20);
     this.host.sound.coin();
     this.host.fx.sale(x, 0.8, z);
+    cityEvents.note('goal');
     return true;
   }
 
@@ -787,7 +817,7 @@ export class Games {
 
   startRace(id: string) {
     const r = RIVALS.find((x) => x.id === id);
-    if (!r || this.race !== 'idle' || !wallet.spend(r.fee)) return;
+    if (!r || this.race !== 'idle' || this.online || !wallet.spend(r.fee)) return;
     this.rival = r;
     const c = this.getRival(r);
     this.rivalObj = c.obj; this.rivalCat = c.cat; this.rivalDog = c.dog;
@@ -843,7 +873,9 @@ export class Games {
     this.race = 'done';
     this.doneT = 3.5;
     this.cpRing.visible = this.cpBeam.visible = false;
+    cityEvents.note('race');
     if (win) {
+      cityEvents.note('race_win');
       const first = !this.won.has(r.id);
       this.won.add(r.id); save('city_race_won', [...this.won]);
       if (!this.best[r.id] || this.raceT < this.best[r.id]) { this.best[r.id] = this.raceT; save('city_race_best', this.best); }
@@ -890,6 +922,7 @@ export class Games {
     this.fishT = -1;
     this.hud.style.display = 'none';
     if (pay > 0) { wallet.add(pay); this.host.sound.fanfare(); }
+    cityEvents.note('fish');
     this.toast(`🐟 เก็บได้ <b>${this.fishGot}</b> ตัว${bonus ? ' · ครบทุกตัว! โบนัส 100' : ''}<br>+<b>${fmt(pay)}</b> 🪙`, 3.2);
   }
 
@@ -905,12 +938,128 @@ export class Games {
     this.near = null;
     if (Math.hypot(p.x - this.start.x, p.z - this.start.y) < 3.2) this.near = 'race';
     else if (Math.hypot(p.x - this.fishSpot.x, p.z - this.fishSpot.y) < 2.4) this.near = 'fish';
+    this.hostHeading = s.heading;
     this.updateRace(dt, p);
     this.updateFish(dt, p);
     this.updateFlies(dt, s);
   }
 
+  // ---- online ------------------------------------------------------------------------------------------------
+  private shareLink() { const u = new URL(location.origin + '/city'); u.searchParams.set('area', this.host.zone); u.searchParams.set('race', this.room); return u.toString(); }
+  private wsSend(m: unknown) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(m)); }
+  connect(code: string) {
+    this.disconnect();
+    this.room = code.toUpperCase();
+    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws-race`);
+    this.ws = ws;
+    ws.onopen = () => this.wsSend({ t: 'join', room: this.room, area: this.host.zone, name: this.myName, coat: this.host.cat.coat.id });
+    ws.onmessage = (ev) => {
+      let m: Record<string, unknown>;
+      try { m = JSON.parse(String(ev.data)); } catch { return; }
+      if (m.t === 'hello') { this.myId = Number(m.id); for (const pr of m.peers as Array<{ id: number; name: string; coat: string }>) this.addPeer(pr.id, pr.name, pr.coat); this.refreshOnline(); }
+      else if (m.t === 'peer') { this.addPeer(Number(m.id), String(m.name), String(m.coat)); this.toast(`🐈 <b>${String(m.name)}</b> เข้าห้องแล้ว`, 1.8); this.refreshOnline(); }
+      else if (m.t === 'left') { const pr = this.peers.get(Number(m.id)); if (pr) { pr.cat.root.removeFromParent(); this.peers.delete(Number(m.id)); } this.refreshOnline(); }
+      else if (m.t === 'pos') { const pr = this.peers.get(Number(m.id)); if (pr) Object.assign(pr, { x: m.x, z: m.z, h: m.h, s: m.s, p: m.p }); }
+      else if (m.t === 'go') this.startOnline(Number(m.in) / 1000);
+      else if (m.t === 'fin') { const pr = this.peers.get(Number(m.id)); if (pr) { pr.fin = Number(m.time); this.toast(`🏁 <b>${pr.name}</b> เข้าเส้นชัย ${fmtTime(pr.fin)}`, 1.8); } }
+      else if (m.t === 'err') { this.toast(String(m.msg), 2.5); this.disconnect(); }
+    };
+    ws.onclose = () => { if (this.ws === ws) { this.ws = null; this.refreshOnline(); } };
+  }
+  disconnect() {
+    const ws = this.ws; this.ws = null;
+    try { ws?.close(); } catch { /* ignore */ }
+    for (const pr of this.peers.values()) pr.cat.root.removeFromParent();
+    this.peers.clear();
+  }
+  private addPeer(id: number, name: string, coat: string) {
+    if (this.peers.has(id) || id === this.myId) return;
+    const cat = Cat.rival(this.host.high ? 6 : 4, coat);
+    cat.root.position.set(this.start.x + 2, this.host.ground(this.start.x, this.start.y), this.start.y);
+    this.group.add(cat.root);
+    this.peers.set(id, { name, coat, cat, x: cat.root.position.x, z: cat.root.position.z, h: 0, s: 0, p: 0, fin: -1 });
+  }
+  openOnline() {
+    const list = [`<div class="row"><div>🐈 <b>${this.myName}</b> (คุณ)</div></div>`, ...[...this.peers.values()].map((pr) => `<div class="row"><div>🐈 <b>${pr.name}</b></div></div>`)].join('');
+    this.open(`<h3>🌐 แข่งกับเพื่อนออนไลน์</h3><div class="sub">${this.ws ? `ห้อง <b>${this.room}</b> · ส่งลิงก์ให้เพื่อนเปิด แล้วมายืนที่เส้นชัย` : 'กำลังเชื่อมต่อ…'}</div>
+      <div class="row"><div><small>${this.shareLink()}</small></div><button class="btn" data-a="copy">คัดลอกลิงก์</button></div>
+      <h3 style="margin-top:10px">ในห้อง (${this.peers.size + 1}/4)</h3>${list}
+      <div class="row"><button class="btn gold" data-a="ostart" ${this.peers.size ? '' : 'disabled'}>${this.peers.size ? 'เริ่มแข่ง! (นับถอยหลัง 5 วิ)' : 'รอเพื่อนเข้าห้อง…'}</button><button class="btn" data-a="oleave">ออกจากห้อง</button></div>`);
+  }
+  private refreshOnline() { if (this.panelOpen && this.panel.innerHTML.includes('แข่งกับเพื่อนออนไลน์')) this.openOnline(); }
+  private startOnline(secs: number) {
+    if (this.race !== 'idle') return;
+    this.close();
+    this.online = true; this.rival = null;
+    this.next = 1; this.raceT = 0; this.countT = Math.max(1, secs); this.doneT = 0;
+    this.boost = 1;
+    for (const pr of this.peers.values()) pr.fin = -1;
+    this.race = 'count';
+    this.host.teleport(this.start.x, this.start.y, this.startHeading);
+  }
+  private updatePeers(dt: number) {
+    for (const pr of this.peers.values()) {
+      const o = pr.cat.root;
+      const k = Math.min(1, dt * 10);
+      const ox = o.position.x, oz = o.position.z;
+      o.position.x += (pr.x - o.position.x) * k; o.position.z += (pr.z - o.position.z) * k;
+      o.position.y = this.host.ground(o.position.x, o.position.z);
+      o.rotation.y = pr.h;
+      pr.cat.update(dt, Math.hypot(o.position.x - ox, o.position.z - oz) / Math.max(dt, 1e-3), {});
+    }
+  }
+  private updateOnlineRace(dt: number, p: THREE.Vector3) {
+    const N = this.route.length;
+    if (this.race === 'count') {
+      const before = Math.ceil(this.countT);
+      this.countT -= dt;
+      const now = Math.ceil(this.countT);
+      if (now !== before && now > 0) this.host.sound.drum(0.7);
+      this.hud.style.display = 'block';
+      this.hud.innerHTML = `<div class="big">${Math.max(1, now)}</div>🌐 แข่งกับเพื่อน ${this.peers.size} ตัว · ${this.laps} รอบ`;
+      if (this.countT <= 0) { this.race = 'run'; this.host.sound.fanfare(); this.toast('<b>ไป!</b>', 0.8); }
+      this.showCheckpoint();
+      return;
+    }
+    if (this.race === 'done') {
+      this.doneT -= dt;
+      if (this.doneT <= 0) { this.race = 'idle'; this.online = false; this.hud.style.display = 'none'; this.cpRing.visible = this.cpBeam.visible = false; }
+      return;
+    }
+    this.raceT += dt;
+    const tgt = this.route[this.next % N];
+    if (Math.hypot(tgt.x - p.x, tgt.y - p.z) < 2.6) {
+      this.next++;
+      if (this.next > N * this.laps) {
+        const rank = 1 + [...this.peers.values()].filter((pr) => pr.fin >= 0 && pr.fin < this.raceT).length;
+        this.wsSend({ t: 'fin', time: this.raceT });
+        const prize = rank === 1 ? 150 : 30;
+        wallet.add(prize);
+        cityEvents.note('race'); if (rank === 1) cityEvents.note('race_win');
+        this.host.sound.fanfare();
+        this.race = 'done'; this.doneT = 5;
+        this.cpRing.visible = this.cpBeam.visible = false;
+        this.hud.innerHTML = `<div class="big">${rank === 1 ? '🏆 ที่ 1!' : `ที่ ${rank}`}</div>เวลา <b>${fmtTime(this.raceT)}</b> · +<b>${prize}</b> 🪙`;
+        return;
+      }
+      this.host.sound.stamp();
+    }
+    if (this.raceT > 40 + (this.loopLen * this.laps) / 3) { this.race = 'done'; this.doneT = 2; this.hud.innerHTML = 'หมดเวลา'; return; }
+    const pp = this.playerProgress(p);
+    const ahead = [...this.peers.values()].filter((pr) => pr.fin >= 0 || pr.p > pp).length;
+    const lap = Math.min(this.laps, Math.floor((this.next - 1) / N) + 1);
+    this.hud.style.display = 'block';
+    this.hud.innerHTML = `🌐 รอบ <b>${lap}/${this.laps}</b> · อันดับ <b>${ahead + 1}</b>/${this.peers.size + 1} · ${fmtTime(this.raceT)}`;
+    this.showCheckpoint();
+  }
+
   private updateRace(dt: number, p: THREE.Vector3) {
+    if (this.ws) {
+      this.updatePeers(dt);
+      this.sendT -= dt;
+      if (this.sendT <= 0) { this.sendT = 0.12; this.wsSend({ t: 'pos', x: Math.round(p.x * 100) / 100, z: Math.round(p.z * 100) / 100, h: this.hostHeading, s: 0, p: this.race === 'run' ? this.playerProgress(p) : 0 }); }
+    }
+    if (this.online) return this.updateOnlineRace(dt, p);
     if (this.race === 'idle') return;
     const N = this.route.length;
     const r = this.rival!;
@@ -1027,10 +1176,14 @@ export class Games {
       if (s.airborne && dCat < 1.0 && Math.abs(y - (p.y + 0.45)) < 0.7 && !this.racing()) {
         b.away = 25;
         this.caught++; save('city_butterflies', this.caught);
+        cityEvents.note('butterfly');
         this.pay(15, '🦋 จับผีเสื้อได้!', new THREE.Vector3(b.x, y, b.z));
       }
     }
   }
+
+  /** the next checkpoint during a race, for the minimap */
+  target() { if (this.race !== 'count' && this.race !== 'run') return null; return this.route[this.next % this.route.length]; }
 
   /** static obstacles the games add (arch posts, flag poles, the scoreboard, the fish stand) */
   hit(x: number, z: number, r: number) {
