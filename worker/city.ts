@@ -4,7 +4,7 @@
 // Data © OpenStreetMap contributors, ODbL 1.0 — the attribution string travels with every response.
 
 export const CITY_ATTRIBUTION = '© OpenStreetMap contributors (ODbL)';
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2; // v2: road names (rn)
 const HALF_SIZE_M = 320; // area is a 640 m × 640 m square
 const CACHE_SECONDS = 7 * 24 * 3600;
 
@@ -32,6 +32,8 @@ export interface CityData {
   b: Array<[number[], number, number]>;
   /** roads: [flat x,z polyline, width m, kind] — kind 0 major, 1 minor, 2 footway, 3 service */
   r: Array<[number[], number, number]>;
+  /** road names, parallel to r: "Thai|English" or "" */
+  rn: string[];
   /** water areas: flat x,z rings */
   w: number[][];
   /** waterways (canals, moat lines): [polyline, width] */
@@ -132,6 +134,7 @@ export function compactOverpass(
     attribution: CITY_ATTRIBUTION,
     b: [],
     r: [],
+    rn: [],
     w: [],
     ww: [],
     g: [],
@@ -214,7 +217,13 @@ export function compactOverpass(
     if (t.highway) {
       const st = roadStyle(t.highway);
       const line = st && t.area !== 'yes' ? toFlat(el.geometry) : null;
-      if (st && line) out.r.push([line, st[0], st[1]]);
+      if (st && line) {
+        out.r.push([line, st[0], st[1]]);
+        // street name for signs: "Thai|English" (either may be empty)
+        const th = String(t['name:th'] || (/[\u0E00-\u0E7F]/.test(t.name || '') ? t.name : '') || '').slice(0, 40);
+        const en = String(t['name:en'] || (!/[\u0E00-\u0E7F]/.test(t.name || '') ? t.name || '' : '')).slice(0, 40);
+        out.rn.push(th || en ? th + '|' + en : '');
+      }
       continue;
     }
     if (t.natural === 'water') {
