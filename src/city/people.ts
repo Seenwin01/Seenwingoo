@@ -635,6 +635,7 @@ export class Crowd {
   }
 
   get count() { return this.agents.length; }
+  positions(): Array<[number, number]> { return this.agents.map((a) => [a.pos.x, a.pos.z]); }
   stats() {
     const m: Record<string, number> = {};
     for (const a of this.agents) m[a.mode] = (m[a.mode] ?? 0) + 1;

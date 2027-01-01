@@ -5,6 +5,7 @@ import { buildTrees, loadHdriSky, loadPhotoSurfaces } from './photo';
 import { dressTown, type Town } from './plaza';
 import { Atmosphere, type TimeOfDay } from './atmos';
 import { Crowd } from './people';
+import { Traffic } from './vehicles';
 import { CitySound } from './audio';
 import { DustParticles, makeColorGradePass, setupSky } from './realism';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -315,8 +316,9 @@ $('qualityBtn').addEventListener('click', () => {
 // ---------------------------------------------------------------------------
 let town: Town | null = null;
 let crowd: Crowd | null = null;
+let traffic: Traffic | null = null;
 /** solid for the cat: buildings, walls, trees, poles, water — and people */
-const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r));
+const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r));
 const cat = new Cat();
 scene.add(cat.root);
 let city: BuiltCity | null = null;
@@ -580,6 +582,11 @@ function tick() {
   town?.update(dt, cat.root.position, airborne || windup >= 0 ? Math.max(moved, 6) : moved);
   atmos.update(dt, camera, cat.root.position);
   crowd?.update(dt, cat.root.position, moved, atmos.rainAmt);
+  if (traffic) {
+    traffic.update(dt, cat.root.position, crowd ? crowd.positions() : []);
+    traffic.setNight(atmos.night);
+    sound.setEngine(traffic.nearest(cat.root.position));
+  }
   sound.update(atmos.time, atmos.rainAmt);
   if (town) {
     const f = town.stats.flying();
@@ -711,6 +718,11 @@ async function start() {
   crowd = new Crowd(data, grid, town, quality === 'high', new THREE.Vector2(spawn.x, spawn.y));
   scene.add(crowd.group);
   if (DEBUG) { (window as unknown as Record<string, unknown>).__cityCrowd = () => crowd?.stats(); (window as unknown as Record<string, unknown>).__cityCrowdObj = crowd; }
+  // traffic: rot daeng, tuk-tuks, scooters, cars — driving on the left
+  traffic = new Traffic(data, grid, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high');
+  traffic.onHorn = (kind, dist) => sound.horn(kind, dist);
+  scene.add(traffic.group);
+  if (DEBUG) (window as unknown as Record<string, unknown>).__cityTraffic = () => traffic?.stats();
   if (DEBUG) {
     const w = window as unknown as Record<string, unknown>;
     w.__cityTown = { ...town.stats, plaza: town.plaza };

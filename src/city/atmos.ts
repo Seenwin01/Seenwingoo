@@ -37,6 +37,8 @@ export class Atmosphere {
   rain = false;
   rainAmt = 0;
   wet = 0;
+  /** 0 day … 1 night (for headlights etc.) */
+  night = 0;
   private town: Town | null = null;
   private hdri: { bg: THREE.Texture; env: THREE.Texture; sunDir: THREE.Vector3; horizon: THREE.Color } | null = null;
   private envs = new Map<string, THREE.Texture>();
@@ -246,6 +248,7 @@ export class Atmosphere {
     fog.near = THREE.MathUtils.lerp(L.fogNear, 25, r);
     fog.far = THREE.MathUtils.lerp(L.fogFar, 260, r);
     this.town?.setNight(L.night);
+    this.night = L.night;
 
     // wet streets: darker and glossier (they reflect the sky and the lamps)
     for (const w of this.wetMats) {

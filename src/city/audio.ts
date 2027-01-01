@@ -22,6 +22,10 @@ export class CitySound {
   private nextDrip = 0;
   private swellAt = 0;
   muted = false;
+  private engOsc: OscillatorNode | null = null;
+  private engAm: OscillatorNode | null = null;
+  private engGain!: GainNode;
+  private engFilter!: BiquadFilterNode;
 
   start() {
     if (this.ctx) { if (this.ctx.state === 'suspended') void this.ctx.resume(); return; }
@@ -52,6 +56,43 @@ export class CitySound {
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 6500;
     this.rainGain = ctx.createGain(); this.rainGain.gain.value = 0;
     rSrc.connect(hp).connect(lp).connect(this.rainGain).connect(this.master);
+
+    // nearest engine: sawtooth through a low-pass, with a rattle (AM) for two-strokes
+    this.engOsc = ctx.createOscillator(); this.engOsc.type = 'sawtooth'; this.engOsc.frequency.value = 45;
+    this.engAm = ctx.createOscillator(); this.engAm.frequency.value = 0;
+    const amG = ctx.createGain(); amG.gain.value = 0.35;
+    const eo = ctx.createGain(); eo.gain.value = 0.65;
+    this.engAm.connect(amG).connect(eo.gain);
+    this.engFilter = ctx.createBiquadFilter(); this.engFilter.type = 'lowpass'; this.engFilter.frequency.value = 700;
+    this.engGain = ctx.createGain(); this.engGain.gain.value = 0;
+    this.engOsc.connect(eo).connect(this.engFilter).connect(this.engGain).connect(this.master);
+    this.engOsc.start(); this.engAm.start();
+  }
+
+  /** the closest vehicle: tuk-tuks buzz, scooters whine, trucks and cars rumble */
+  setEngine(v: { kind: string; dist: number; speed: number } | null) {
+    if (!this.ctx || !this.engOsc || !this.engAm) return;
+    const t = this.ctx.currentTime;
+    if (!v) { this.engGain.gain.setTargetAtTime(0, t, 0.3); return; }
+    const base = v.kind === 'tuktuk' ? 52 : v.kind === 'scooter' ? 95 : v.kind === 'songthaew' ? 36 : 42;
+    this.engOsc.frequency.setTargetAtTime(base + v.speed * (v.kind === 'scooter' ? 9 : 5), t, 0.2);
+    this.engAm.frequency.setTargetAtTime(v.kind === 'tuktuk' ? 21 : v.kind === 'scooter' ? 30 : 0, t, 0.2);
+    this.engFilter.frequency.setTargetAtTime(v.kind === 'scooter' ? 1400 : 700, t, 0.2);
+    const vol = 0.13 / (1 + v.dist / 5) * (0.5 + Math.min(1, v.speed / 6) * 0.5);
+    this.engGain.gain.setTargetAtTime(v.dist < 60 ? vol : 0, t, 0.25);
+  }
+
+  horn(kind: string, dist: number) {
+    if (!this.ctx) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const [f1, f2] = kind === 'tuktuk' || kind === 'scooter' ? [620, 740] : [410, 520];
+    const g = ctx.createGain();
+    const vol = 0.09 / (1 + dist / 10);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + 0.02);
+    g.gain.setValueAtTime(vol, t + 0.32); g.gain.linearRampToValueAtTime(0, t + 0.4);
+    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 2200;
+    for (const fr of [f1, f2]) { const o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = fr; o.connect(f); o.start(t); o.stop(t + 0.42); }
+    f.connect(g).connect(this.master);
   }
 
   setMuted(m: boolean) {
