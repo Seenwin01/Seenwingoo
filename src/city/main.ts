@@ -68,6 +68,13 @@ let quality: 'high' | 'low' = (() => {
 // Renderer / scene
 // ---------------------------------------------------------------------------
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isTouch, powerPreference: 'high-performance' });
+// Some GPU drivers occasionally fail to validate a shader on a cold start (empty info log, the sky lighting goes
+// black). It never repeats on a second try, so note it and reload the page once, quietly.
+let shaderFailed = false;
+renderer.debug.onShaderError = (gl, program, vs, fs) => {
+  shaderFailed = true;
+  console.warn('shader validate failed', gl.getProgramInfoLog(program), gl.getShaderInfoLog(vs), gl.getShaderInfoLog(fs));
+};
 renderer.info.autoReset = false; // counted per frame (several passes)
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -604,7 +611,12 @@ const camTarget = new THREE.Vector3();
 
 let firstFrame = true;
 function tick() {
-  if (firstFrame) { firstFrame = false; requestAnimationFrame(() => { mark('firstFrame'); if (DEBUG) (window as unknown as Record<string, unknown>).__cityLoad = loadMarks; }); }
+  if (firstFrame) { firstFrame = false; requestAnimationFrame(() => {
+    try {
+      if (shaderFailed && !sessionStorage.getItem('city_gl_retry')) { sessionStorage.setItem('city_gl_retry', '1'); location.reload(); return; }
+      if (!shaderFailed) sessionStorage.removeItem('city_gl_retry');
+    } catch { /* storage blocked: carry on */ }
+    mark('firstFrame'); if (DEBUG) (window as unknown as Record<string, unknown>).__cityLoad = loadMarks; }); }
   const realDt = clock.getDelta();
   // cap long stalls (tab switch) but keep slow devices walking at true speed
   const dt = Math.min(0.25, Math.max(realDt, 0.001)); // never 0: speeds are distance / dt
