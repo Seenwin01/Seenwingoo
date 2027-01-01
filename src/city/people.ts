@@ -147,7 +147,7 @@ function sarongPattern(base: THREE.Color, t: number) {
 // ---------------------------------------------------------------------------
 // Person
 // ---------------------------------------------------------------------------
-export type Pose = 'walk' | 'idle' | 'browse' | 'photo' | 'look';
+export type Pose = 'walk' | 'idle' | 'browse' | 'photo' | 'look' | 'sit';
 
 export class Person {
   mesh!: THREE.SkinnedMesh;
@@ -391,6 +391,13 @@ export class Person {
     b.spine.rotation.set(0.02, -0.04 * Math.sin(ph * tw) * amp, -idleSway * 0.6);
     const breathe = Math.sin(this.time * 1.7) * 0.01;
     b.chest.rotation.set(breathe, -0.08 * Math.sin(ph * tw) * amp, 0);
+    if (pose === 'sit') {
+      // on a low stool: hips down at seat height, leaning a little towards the table
+      b.pelvis.position.set(0, 0.53 / k, J.pelvis.z - 0.04);
+      b.pelvis.rotation.set(0, 0, 0);
+      b.spine.rotation.set(0.1, 0, 0);
+      b.chest.rotation.set(0.08 + breathe, 0, 0);
+    }
 
     // head: keep level, look at the target (cat, shop window, the gate)
     let wantYaw = -b.pelvis.rotation.y - b.spine.rotation.y - b.chest.rotation.y;
@@ -405,6 +412,7 @@ export class Person {
       wantYaw += Math.sin(this.time * 0.35) * 0.5;
     }
     if (pose === 'browse') wantPitch += 0.2;
+    if (pose === 'sit' && !lookAt) wantPitch += 0.25;
     this.headYaw += (wantYaw - this.headYaw) * Math.min(1, dt * 4);
     this.headPitch += (wantPitch - this.headPitch) * Math.min(1, dt * 4);
     b.neck.rotation.set(this.headPitch * 0.4 + 0.07, this.headYaw * 0.4, 0); // natural gaze slightly below the horizon
@@ -418,6 +426,12 @@ export class Person {
     if (pose === 'browse') { tL = V(-0.25, -1.0, -0.15); tR = V(-0.25, -1.0, 0.15); }
     if (pose === 'photo') { tL = V(-1.15, -1.45, -0.28); tR = V(-1.15, -1.45, 0.28); }
     if (pose === 'look') { tL = V(0.05, -0.2, 0.1); tR = V(0.05, -0.2, -0.1); }
+    if (pose === 'sit') {
+      // forearms on the table; now and then the right hand brings food up to the mouth
+      const e = Math.pow(Math.max(0, Math.sin(this.time * 1.1 + this.k * 9)), 3);
+      tL = V(-0.75, -1.25, 0.12);
+      tR = V(-0.7 - 0.45 * e, -1.3 - 0.9 * e, -0.12);
+    }
     if (this.onPhone && !umbrella && pose !== 'photo') tR = V(-0.3, -2.35, -0.6);
     if (umbrella) tR = V(-0.5, -1.55, 0.05);
     this.armL.lerp(tL, Math.min(1, dt * 7));
@@ -448,7 +462,7 @@ export class Person {
       }
       const rest = leg.ankleRest;
       // heel lifting pivots the foot around the toes
-      const ankle = V(rest.x, rest.y + ay + Math.max(0, pitch) * 0.15, rest.z + az);
+      const ankle = pose === 'sit' ? V(rest.x * 1.3, rest.y, rest.z + 0.38 / k) : V(rest.x, rest.y + ay + Math.max(0, pitch) * 0.15, rest.z + az);
       const tv = leg.toeVec;
       const toe = ankle.clone().add(V(0, tv.y * Math.cos(pitch) - tv.z * Math.sin(pitch), tv.y * Math.sin(pitch) + tv.z * Math.cos(pitch)));
       const [b0, b1, b2] = leg.bones;
@@ -555,7 +569,7 @@ interface Agent {
   pos: THREE.Vector3;
   /** walking together: a follower copies its leader's route, side by side */
   leader: Agent | null; follower: Agent | null; side: number;
-  phoneT: number; chat: boolean; hidden: boolean;
+  phoneT: number; chat: boolean; hidden: boolean; waiting: boolean;
 }
 
 /** what the crowd needs from the Sunday market */
@@ -571,6 +585,8 @@ export class Crowd {
   private vendors: Array<{ p: Person; stall: number }> = [];
   /** walking-surface height (pavements are raised) */
   ground: ((x: number, z: number) => number) | null = null;
+  /** traffic-light check for stepping off the kerb (pedestrian signals) */
+  crossOk: ((x: number, z: number) => boolean) | null = null;
   private vendorTimer = 0;
   private paths: Path[];
   private vertexCells = new Map<string, Array<[number, number]>>();
@@ -611,7 +627,7 @@ export class Crowd {
     for (let n = 0; n < N; n++) {
       const person = new Person(1000 + n * 17 + Math.floor(Math.random() * 1000), mat, high);
       this.group.add(person.root);
-      const a: Agent = { p: person, path: 0, i: 0, t: 0, dir: 1, speed: 1.15 + Math.random() * 0.35, lateral: (Math.random() - 0.5) * 0.9, heading: 0, mode: 'walk', timer: 0, face: 0, check: Math.random(), lookAt: null, pos: new THREE.Vector3(), leader: null, follower: null, side: 1, phoneT: 0, chat: false, hidden: false };
+      const a: Agent = { p: person, path: 0, i: 0, t: 0, dir: 1, speed: 1.15 + Math.random() * 0.35, lateral: (Math.random() - 0.5) * 0.9, heading: 0, mode: 'walk', timer: 0, face: 0, check: Math.random(), lookAt: null, pos: new THREE.Vector3(), leader: null, follower: null, side: 1, phoneT: 0, chat: false, hidden: false, waiting: false };
       // about one in five walks with the person before them (couples, friends, a parent and child)
       const prevA = this.agents[this.agents.length - 1];
       if (n % 5 === 2 && prevA && !prevA.leader && !prevA.follower && prevA.p.look.role !== 'monk' && person.look.role !== 'monk') {
@@ -718,6 +734,21 @@ export class Crowd {
     this.agents.forEach((a, i) => { a.hidden = i >= keep; });
   }
 
+  /** people eating at the street-food tables (fixed seats, animated when the player is near) */
+  private diners: Array<{ p: Person; x: number; z: number; y: number; yaw: number }> = [];
+  addDiners(seats: Array<{ x: number; z: number; y: number; yaw: number }>, high: boolean) {
+    const mat = this.agents[0]?.p.mesh.material as THREE.Material | undefined;
+    if (!mat) return;
+    for (const [i, st] of seats.slice(0, high ? 8 : 4).entries()) {
+      const person = new Person(8000 + i * 37, mat, high, i % 3 === 2 ? 'tourist' : 'local');
+      person.root.position.set(st.x, st.y, st.z);
+      person.root.rotation.y = st.yaw;
+      this.group.add(person.root);
+      person.update(0.016, 0, 'sit', null, false);
+      this.diners.push({ p: person, ...st });
+    }
+  }
+
   /** vendors stand behind the stalls nearest the player (re-assigned every second) */
   private updateVendors(dt: number, cat: THREE.Vector3) {
     if (!this.market || !this.vendors.length) return;
@@ -753,7 +784,7 @@ export class Crowd {
   stats() {
     const m: Record<string, number> = {};
     for (const a of this.agents) m[a.mode] = (m[a.mode] ?? 0) + 1;
-    return { pairs: this.agents.filter((a) => a.leader).length, onPhone: this.agents.filter((a) => a.p.onPhone).length, chatting: this.agents.filter((a) => a.chat).length, visible: this.agents.filter((a) => !a.hidden && !a.leader?.hidden).length, vendors: this.vendors.filter((v) => v.stall >= 0).length, people: this.agents.length, paths: this.paths.length, modes: m, roles: this.agents.map((a) => a.p.look.role), pos: this.agents.map((a) => [Math.round(a.pos.x), Math.round(a.pos.z)]) };
+    return { waiting: this.agents.filter((a) => a.waiting).length, diners: this.diners.length, pairs: this.agents.filter((a) => a.leader).length, onPhone: this.agents.filter((a) => a.p.onPhone).length, chatting: this.agents.filter((a) => a.chat).length, visible: this.agents.filter((a) => !a.hidden && !a.leader?.hidden).length, vendors: this.vendors.filter((v) => v.stall >= 0).length, people: this.agents.length, paths: this.paths.length, modes: m, roles: this.agents.map((a) => a.p.look.role), pos: this.agents.map((a) => [Math.round(a.pos.x), Math.round(a.pos.z)]) };
   }
 
   update(dt: number, cat: THREE.Vector3, catSpeed: number, rain: number) {
@@ -761,6 +792,10 @@ export class Crowd {
     dt = Math.min(dt, 0.1);
     this.frame++;
     this.updateVendors(dt, cat);
+    for (const d of this.diners) {
+      const dd = Math.hypot(d.x - cat.x, d.z - cat.z);
+      if (dd < 60 && (dd < 25 || this.frame % 3 === 0)) d.p.update(dd < 25 ? dt : dt * 3, 0, 'sit', dd < 3 ? cat : null, false);
+    }
     const catV = new THREE.Vector2(cat.x, cat.z);
     const gate = this.town?.gate;
     for (const a of this.agents) {
@@ -813,6 +848,12 @@ export class Crowd {
           else if (Math.random() < 0.04) { a.mode = 'idle'; a.timer = 2 + Math.random() * 3; }
           // phone calls: start one now and then, while walking alone
           if (!a.follower && a.phoneT <= 0 && a.p.look.role !== 'monk' && Math.random() < 0.035) a.phoneT = 8 + Math.random() * 22;
+        }
+        // at a signalled crossing: wait on the kerb for the green figure
+        a.waiting = false;
+        if (this.crossOk && speed > 0) {
+          const ax = a.pos.x + Math.sin(a.heading) * 0.9, az = a.pos.z + Math.cos(a.heading) * 0.9;
+          if (this.grid.onRoad(ax, az) && !this.grid.onRoad(a.pos.x, a.pos.z) && !this.crossOk(ax, az)) { speed = 0; a.waiting = true; }
         }
         // advance along the path
         if (a.mode === 'walk' && speed > 0) {

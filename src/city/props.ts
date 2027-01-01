@@ -67,6 +67,7 @@ export function buildProps(town: Town, grid: CollisionGrid, centre: THREE.Vector
   };
   const BOX = new THREE.BoxGeometry(1, 1, 1), CYL = new THREE.CylinderGeometry(0.5, 0.5, 1, 10), SPH = new THREE.SphereGeometry(0.5, 10, 8);
   const STOOL = new THREE.CylinderGeometry(0.16, 0.21, 0.45, 10);
+  const seats: Array<{ x: number; z: number; y: number; yaw: number }> = [];
   const stats = { bikes: 0, stools: 0, carts: 0, bins: 0, plants: 0, shutters: 0, bikeAt: [] as number[][], cartAt: [] as number[][] };
 
   // ---- parked motorbikes: rows of 2–5 in front of some shops -------------------------------------
@@ -126,6 +127,8 @@ export function buildProps(town: Town, grid: CollisionGrid, centre: THREE.Vector
         const sx = tx + Math.sin(a) * 0.62, sz = tz + Math.cos(a) * 0.62;
         put('vc', STOOL, sx, gy + 0.225, sz, 0, rnd() < 0.55 ? '#c8231b' : '#2457a8');
         stats.stools++;
+        // one or two of the stools at each table are taken (diner faces the table)
+        if (s % 2 === 0) seats.push({ x: sx, z: sz, y: gy, yaw: Math.atan2(tx - sx, tz - sz) });
       }
       hits.push([tx, tz, 0.55]);
       taken.push([tx, tz]);
@@ -213,6 +216,7 @@ export function buildProps(town: Town, grid: CollisionGrid, centre: THREE.Vector
   return {
     group,
     stats,
+    seats,
     hit: (x: number, z: number, r: number) => hits.some(([hx, hz, hr]) => Math.abs(hx - x) < hr + r && Math.hypot(hx - x, hz - z) < hr + r),
     setNight(k: number) { if (shutters) shutters.visible = k > 0.6; },
   };

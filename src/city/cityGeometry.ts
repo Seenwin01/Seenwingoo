@@ -12,6 +12,8 @@ export interface CityData {
   attribution: string;
   b: Array<[number[], number, number]>;
   r: Array<[number[], number, number]>;
+  /** road names parallel to r ("Thai|English"), format v2+ */
+  rn?: string[];
   w: number[][];
   ww: Array<[number[], number]>;
   g: number[][];

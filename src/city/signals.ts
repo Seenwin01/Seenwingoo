@@ -13,6 +13,9 @@ interface Junction {
   x: number; z: number; r: number;
   axisA: number; // angle of group A's axis (radians, either direction)
   lamps: Array<{ red: THREE.MeshStandardMaterial; amber: THREE.MeshStandardMaterial; green: THREE.MeshStandardMaterial }>; // [A, B]
+  /** pedestrian heads for people crossing the arms of group A / B */
+  ped: Array<{ stop: THREE.MeshStandardMaterial; walk: THREE.MeshStandardMaterial }>;
+  arms: number[];
   offset: number;
 }
 
@@ -80,10 +83,33 @@ export class Signals {
     const headGeo = new THREE.BoxGeometry(0.34, 1.0, 0.26);
     const lampGeo = new THREE.SphereGeometry(0.11, 10, 8);
     const visorGeo = new THREE.CylinderGeometry(0.15, 0.15, 0.18, 10, 1, true, 0, Math.PI).rotateX(Math.PI / 2);
+    // walk / don't-walk figures
+    const figure = (walking: boolean) => {
+      const c = document.createElement('canvas');
+      c.width = c.height = 64;
+      const g = c.getContext('2d')!;
+      g.fillStyle = '#000'; g.fillRect(0, 0, 64, 64);
+      g.fillStyle = '#fff'; g.strokeStyle = '#fff'; g.lineWidth = 6; g.lineCap = 'round';
+      g.beginPath(); g.arc(32, 12, 6, 0, Math.PI * 2); g.fill();
+      g.beginPath();
+      if (walking) { g.moveTo(32, 20); g.lineTo(30, 38); g.moveTo(30, 38); g.lineTo(20, 56); g.moveTo(30, 38); g.lineTo(42, 54); g.moveTo(31, 24); g.lineTo(20, 34); g.moveTo(31, 24); g.lineTo(42, 32); }
+      else { g.moveTo(32, 20); g.lineTo(32, 40); g.moveTo(32, 40); g.lineTo(26, 58); g.moveTo(32, 40); g.lineTo(38, 58); g.moveTo(32, 24); g.lineTo(24, 40); g.moveTo(32, 24); g.lineTo(40, 40); }
+      g.stroke();
+      const t = new THREE.CanvasTexture(c);
+      t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    };
+    const stopTex = figure(false), walkTex = figure(true);
+    const pedGeo = new THREE.PlaneGeometry(0.2, 0.2);
+    const pedBox = new THREE.BoxGeometry(0.26, 0.5, 0.16);
 
     picked.forEach((c, ji) => {
       const axisA = c.arms[0];
       const lamps = [0, 1].map(() => ({ red: lampMat('#ff2a1a'), amber: lampMat('#ffb21a'), green: lampMat('#2aff7a') }));
+      const ped = [0, 1].map(() => ({
+        stop: new THREE.MeshStandardMaterial({ color: '#111', emissive: '#ff3a2a', emissiveMap: stopTex, map: stopTex, emissiveIntensity: 0 }),
+        walk: new THREE.MeshStandardMaterial({ color: '#111', emissive: '#3aff8a', emissiveMap: walkTex, map: walkTex, emissiveIntensity: 0 }),
+      }));
       const r = c.w / 2 + 2.5;
       for (const ang of c.arms) {
         const g = Math.abs(Math.cos(ang - axisA)) > 0.707 ? 0 : 1;
@@ -113,10 +139,18 @@ export class Signals {
           head.add(visor);
         });
         pole.add(head);
+        // pedestrian head, facing across this arm (towards the far kerb)
+        const ph = new THREE.Group();
+        ph.position.set(0.12, 2.35, 0);
+        ph.rotation.y = Math.PI / 2;
+        ph.add(new THREE.Mesh(pedBox, headMat));
+        const ps = new THREE.Mesh(pedGeo, ped[g].stop); ps.position.set(0, 0.12, 0.085); ph.add(ps);
+        const pw = new THREE.Mesh(pedGeo, ped[g].walk); pw.position.set(0, -0.12, 0.085); ph.add(pw);
+        pole.add(ph);
         pole.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = true; });
         this.group.add(pole);
       }
-      this.js.push({ x: c.x, z: c.z, r, axisA, lamps, offset: ji * 7 });
+      this.js.push({ x: c.x, z: c.z, r, axisA, lamps, ped, arms: c.arms, offset: ji * 7 });
     });
   }
 
@@ -141,6 +175,12 @@ export class Signals {
         L.green.color.set(p === 'go' ? '#2f8f55' : '#1a1d1f');
         L.amber.color.set(p === 'amber' ? '#b07a1a' : '#1a1d1f');
         L.red.color.set(p === 'red' ? '#a3241a' : '#1a1d1f');
+        // people may cross group g's arms while g is red and the other way is flowing; the green figure flashes on amber
+        const other = this.phase(j, 1 - g);
+        const walk = p === 'red' && other === 'go';
+        const flash = p === 'red' && other === 'amber' && (this.t * 2) % 1 < 0.5;
+        j.ped[g].walk.emissiveIntensity = walk || flash ? 2.5 : 0;
+        j.ped[g].stop.emissiveIntensity = walk || flash ? 0 : 2.5;
       }
   }
 
@@ -160,6 +200,27 @@ export class Signals {
       if (p === 'red' || (p === 'amber' && toLine > 6)) best = Math.min(best, toLine);
     }
     return best;
+  }
+
+  /** may a pedestrian at (x, z) step off the kerb here? (only matters right at a signalled junction) */
+  pedOk(x: number, z: number): boolean {
+    for (const j of this.js) {
+      const d = Math.hypot(x - j.x, z - j.z);
+      if (d > j.r + 7) continue;
+      // which arm is being crossed: the one whose centre line passes closest
+      let best = -1, bd = Infinity;
+      j.arms.forEach((a, i) => {
+        const dx = Math.sin(a), dz = Math.cos(a);
+        const along = (x - j.x) * dx + (z - j.z) * dz;
+        if (along < 0) return;
+        const across = Math.abs((x - j.x) * dz - (z - j.z) * dx);
+        if (across < bd) { bd = across; best = i; }
+      });
+      if (best < 0) return true;
+      const g = Math.abs(Math.cos(j.arms[best] - j.axisA)) > 0.707 ? 0 : 1;
+      return this.phase(j, g) === 'red' && this.phase(j, 1 - g) === 'go';
+    }
+    return true;
   }
 
   stats() { return { junctions: this.js.length, at: this.js.map((j) => [Math.round(j.x), Math.round(j.z)]), phases: this.js.map((j) => [this.phase(j, 0), this.phase(j, 1)]) }; }

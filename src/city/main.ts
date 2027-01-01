@@ -16,6 +16,7 @@ import { buildTemples } from './temples';
 import { Signals } from './signals';
 import { Clouds } from './clouds';
 import { buildProps } from './props';
+import { buildStreetSigns } from './signs';
 import { KINDS as STALL_KINDS } from './market';
 const STALL_LABEL: Record<string, string> = Object.fromEntries(Object.entries(STALL_KINDS).map(([k, v]) => [k, v.label]));
 import { DustParticles, makeColorGradePass, setupSky } from './realism';
@@ -898,6 +899,7 @@ async function start() {
     (x, z) => !!market?.hit(x, z, 1.2) || !!dogs?.hit(x, z, 1.2) || kiosks.some((k) => Math.hypot(k.pos.x - x, k.pos.z - z) < 4) || Math.hypot(spawn.x - x, spawn.y - z) < 5 || !!town?.inPlaza(x, z), streets.ground);
   scene.add(props.group);
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityProps = props.stats;
+  crowd.addDiners(props.seats, quality === 'high');
   mark('crowd');
   scene.add(crowd.group);
   if (DEBUG) { (window as unknown as Record<string, unknown>).__cityCrowd = () => crowd?.stats(); (window as unknown as Record<string, unknown>).__cityCrowdObj = crowd; }
@@ -906,6 +908,11 @@ async function start() {
   signals = new Signals(data, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high' ? 4 : 3);
   scene.add(signals.group);
   traffic.signals = signals;
+  crowd.crossOk = (x, z) => signals!.pedOk(x, z);
+  // Thai street-name signs at the junctions (from the map's road names)
+  const signs = buildStreetSigns(data, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high' ? 12 : 8);
+  scene.add(signs.group);
+  if (DEBUG) (window as unknown as Record<string, unknown>).__citySigns = signs.count;
   if (DEBUG) (window as unknown as Record<string, unknown>).__citySignals = () => signals?.stats();
   traffic.onHorn = (kind, dist, x, z) => sound.horn(kind, dist, x !== undefined && z !== undefined ? panOf(x, z) : 0);
   scene.add(traffic.group);
