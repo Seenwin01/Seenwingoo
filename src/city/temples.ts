@@ -53,8 +53,16 @@ export function buildTemples(city: BuiltCity, grid: CollisionGrid, high: boolean
   const chediHits: Array<[number, number, number]> = [];
   const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), E = new THREE.Euler();
 
-  for (const t of city.temples) {
+  for (const t0 of city.temples) {
+    const t = { ...t0 };
     const { L, W } = t;
+    // the entrance faces the nearest street; the chedi then stands behind, away from it
+    const roadDist = (sx: number) => {
+      const ex = t.cx + t.dx * (L / 2) * sx, ez = t.cz + t.dz * (L / 2) * sx;
+      for (let d = 1; d <= 30; d += 1) if (grid.onRoad(ex + t.dx * sx * d, ez + t.dz * sx * d)) return d;
+      return 99;
+    };
+    if (roadDist(-1) < roadDist(1)) { t.dx = -t.dx; t.dz = -t.dz; }
     // local frame: +z along the length (towards the front), +x across
     const yaw = Math.atan2(t.dx, t.dz);
     const base = new THREE.Matrix4().compose(V(t.cx, 0, t.cz), new THREE.Quaternion().setFromAxisAngle(V(0, 1, 0), yaw), V(1, 1, 1));

@@ -162,5 +162,5 @@ export class Signals {
     return best;
   }
 
-  stats() { return { junctions: this.js.length, phases: this.js.map((j) => [this.phase(j, 0), this.phase(j, 1)]) }; }
+  stats() { return { junctions: this.js.length, at: this.js.map((j) => [Math.round(j.x), Math.round(j.z)]), phases: this.js.map((j) => [this.phase(j, 0), this.phase(j, 1)]) }; }
 }
