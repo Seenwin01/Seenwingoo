@@ -765,6 +765,7 @@ function tick() {
     sound.setCrowd(Math.min(1, near / 7) * 0.55 * (1 - atmos.rainAmt * 0.6));
   }
   sound.setWind(0.35 + atmos.rainAmt * 0.9 + (atmos.time === 'night' ? -0.1 : 0));
+  cat.setWind(0.35 + atmos.rainAmt * 0.9 + (atmos.time === 'night' ? -0.1 : 0)); // the coat feels the same breeze
   if (town) {
     const f = town.stats.flying();
     if (f > lastFlying) sound.flutter(f - lastFlying);

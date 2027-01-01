@@ -284,6 +284,14 @@ export class Cat {
   private coatMats: Array<[THREE.MeshPhysicalMaterial, FurFn]> = [];
   private furU: FurUniforms[] = [];
   private eyesRig!: Eyes;
+  private skeleton!: THREE.Skeleton;
+  private bodyFurU!: FurUniforms;
+  private headFurU!: FurUniforms;
+  /** hair dynamics: one spring-damper per bone (rig space) fed by the bone's real acceleration and air drag */
+  private hair: Array<{ prev: THREE.Vector3; vel: THREE.Vector3; x: THREE.Vector3; xv: THREE.Vector3; init: boolean }> = [];
+  private windDir = new THREE.Vector3(0.55, 0, -0.83); // prevailing breeze (world)
+  private windK = 0.35;
+  private hairT = 0;
   private noseMat!: THREE.MeshStandardMaterial;
   coat: Coat;
 
@@ -375,6 +383,7 @@ export class Cat {
     const bones: THREE.Bone[] = [];
     this.rig.traverse((o) => { if ((o as THREE.Bone).isBone) bones.push(o as THREE.Bone); });
     const skeleton = new THREE.Skeleton(bones);
+    this.skeleton = skeleton;
     const bi = (b: THREE.Bone) => bones.indexOf(b);
     const addSkinned = (geo: THREE.BufferGeometry, mat: THREE.Material) => {
       const m = new THREE.SkinnedMesh(geo, mat);
@@ -436,7 +445,7 @@ export class Cat {
 
     // ---- long fur: all body shells in one skinned mesh (one draw call) ----
     const bodyShells = mergeGeometries(furParts.map(([g, fn, pat]) => shellGeometry(g, this.layers, fn, pat)))!;
-    const bodyFur = furShellMaterial({ length: 0.021, comb: 0.5, density: 900 });
+    const bodyFur = furShellMaterial({ length: 0.026, comb: 0.3, density: 900 });
     this.furU.push(bodyFur.u);
     const shells = new THREE.SkinnedMesh(bodyShells, bodyFur.mat);
     shells.frustumCulled = false;
@@ -551,9 +560,11 @@ export class Cat {
       const pa = headGeo.getAttribute('position') as THREE.BufferAttribute, ua = headGeo.getAttribute('uv') as THREE.BufferAttribute;
       for (let i = 0; i < pa.count; i++) { const x = pa.getX(i), y = pa.getY(i), z = pa.getZ(i); ua.setXY(i, ((Math.atan2(z, -x) / (Math.PI * 2)) + 1) % 1, Math.acos(Math.max(-1, Math.min(1, y / (Math.hypot(x, y, z) || 1)))) / Math.PI * -1 + 1); }
     }
-    const headFur = furShellMaterial({ length: 0.015, comb: 0.15, density: 1100 });
+    const headFur = furShellMaterial({ length: 0.017, comb: 0.12, density: 1100 });
     headFur.u.uGravity.value = 0.12; // face hair doesn't hang over the eyes
     this.furU.push(headFur.u);
+    this.headFurU = headFur.u;
+    this.bodyFurU = bodyFur.u;
     const headShells = new THREE.Mesh(shellGeometry(headGeo, this.layers, headHair, headFn), headFur.mat);
     headShells.renderOrder = 1;
     head.add(headShells);
@@ -579,6 +590,57 @@ export class Cat {
     this.shadowBlob.rotation.x = -Math.PI / 2;
     this.shadowBlob.position.y = 0.012;
     this.root.add(this.shadowBlob);
+  }
+
+  /** breeze strength (0 calm … 1 strong): from the weather */
+  setWind(k: number) { this.windK = k; }
+
+  /**
+   * Fur dynamics. Each bone carries a damped spring (natural frequency ~1.3 Hz, damping ratio 0.3): the hair on it
+   * is pushed by inertia (opposite to the bone's acceleration) and by air drag (relative wind = wind − bone velocity).
+   * So the coat lags when the cat sets off, swings forward when it stops, bounces on landing, streams back at a
+   * gallop and lifts in gusts; tail hair follows every flick of the tail.
+   */
+  private updateHair(dt: number) {
+    if (!(dt > 0)) return;
+    this.hairT += dt;
+    this.rig.updateMatrixWorld(true);
+    const invQ = this.rig.getWorldQuaternion(new THREE.Quaternion()).invert();
+    // gusts: slow swells with quicker puffs on top
+    const t = this.hairT;
+    const gust = this.windK * (0.55 + 0.3 * Math.sin(t * 0.43) * Math.sin(t * 0.19 + 1.3) + 0.25 * Math.max(0, Math.sin(t * 1.7 + Math.sin(t * 0.6))));
+    const wind = this.windDir.clone().multiplyScalar(gust * 3.2); // m/s
+    const bones = this.skeleton.bones;
+    const K = 66, C = 2 * 0.3 * Math.sqrt(K);
+    const steps = Math.max(1, Math.ceil(dt / 0.008)), h = dt / steps;
+    const p = new THREE.Vector3(), v = new THREE.Vector3(), a = new THREE.Vector3(), f = new THREE.Vector3();
+    for (let i = 0; i < bones.length && i < this.bodyFurU.uBoneSway.value.length; i++) {
+      let st = this.hair[i];
+      if (!st) st = this.hair[i] = { prev: new THREE.Vector3(), vel: new THREE.Vector3(), x: new THREE.Vector3(), xv: new THREE.Vector3(), init: false };
+      bones[i].getWorldPosition(p);
+      if (!st.init || p.distanceTo(st.prev) > 1.5) { st.prev.copy(p); st.vel.set(0, 0, 0); st.init = true; }
+      v.copy(p).sub(st.prev).divideScalar(dt);
+      a.copy(v).sub(st.vel).divideScalar(dt);
+      if (a.length() > 45) a.setLength(45);
+      st.prev.copy(p);
+      st.vel.lerp(v, Math.min(1, dt * 25));
+      // force (world) → rig space: inertia + drag
+      f.copy(a).multiplyScalar(-0.024).addScaledVector(wind.clone().sub(st.vel), 0.085).applyQuaternion(invQ);
+      if (f.length() > 1.6) f.setLength(1.6);
+      for (let k = 0; k < steps; k++) {
+        st.xv.x += (K * (f.x - st.x.x) - C * st.xv.x) * h;
+        st.xv.y += (K * (f.y - st.x.y) - C * st.xv.y) * h;
+        st.xv.z += (K * (f.z - st.x.z) - C * st.xv.z) * h;
+        st.x.addScaledVector(st.xv, h);
+      }
+      this.bodyFurU.uBoneSway.value[i].copy(st.x);
+    }
+    // the head (a separate mesh) follows the head bone's spring, a little stiffer (shorter hair)
+    const hi = bones.indexOf(this.headBone);
+    if (hi >= 0 && this.hair[hi]) this.headFurU.uSway.value.copy(this.hair[hi].x).multiplyScalar(0.7);
+    // ripples of the breeze over the coat
+    const wl = this.windDir.clone().applyQuaternion(invQ).multiplyScalar(gust * 0.18);
+    for (const u of this.furU) { u.uWind.value.copy(wl); u.uTime.value = t; }
   }
 
   /** pupils follow the light: 0 = bright day … 1 = dark night */
@@ -633,18 +695,6 @@ export class Cat {
     const dyaw = wrapPi(yaw - this.lastYaw);
     this.lastYaw = yaw;
     this.turn += ((dt > 0 ? dyaw / dt : 0) - this.turn) * Math.min(1, dt * 6);
-    // the long coat streams back when running, swings out on turns and stirs in the breeze
-    {
-      const wind = Math.sin(this.time * 1.7) * 0.05 + Math.sin(this.time * 3.1) * 0.03;
-      const back = -Math.min(1.4, this.v * 0.18);
-      const side = THREE.MathUtils.clamp(-this.turn * 0.12, -0.5, 0.5);
-      for (const u of this.furU) {
-        const sv = u.uSway.value;
-        sv.x += (side + wind - sv.x) * Math.min(1, dt * 5);
-        sv.z += (back - sv.z) * Math.min(1, dt * 4);
-        sv.y += ((act.airborne ? 0.4 : 0) - sv.y) * Math.min(1, dt * 6);
-      }
-    }
     const turn = THREE.MathUtils.clamp(this.turn, -4, 4);
 
     // ---- gait mix ----------------------------------------------------------
@@ -861,5 +911,7 @@ export class Cat {
     const k = 1 / (1 + h * 0.8);
     this.shadowBlob.scale.set(k, (1 - sit * 0.3) * k, 1);
     (this.shadowBlob.material as THREE.MeshBasicMaterial).opacity = 0.6 * k;
+    // hair follows the pose just set
+    this.updateHair(dt);
   }
 }

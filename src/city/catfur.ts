@@ -55,18 +55,27 @@ export function shellGeometry(base: THREE.BufferGeometry, layers: number, len: (
   return mergeGeometries(copies)!;
 }
 
+/** the body's bones (pelvis … tail tip, 4 legs): at most this many get their own hair spring */
+export const MAX_SWAY_BONES = 32;
+
 export interface FurUniforms {
   uFurLen: { value: number }; uGravity: { value: number }; uComb: { value: number }; uSway: { value: THREE.Vector3 };
   uTip: { value: THREE.Color }; uTipAmt: { value: number }; uDensity: { value: number };
   uBase: { value: THREE.Color }; uShade: { value: THREE.Color }; uLight: { value: THREE.Color }; uUnder: { value: number };
+  /** per-bone hair deflection from the spring-damper simulation (rig space) */
+  uBoneSway: { value: THREE.Vector3[] };
+  /** wind felt by the coat (rig space) and the clock, for gusts and ripples */
+  uWind: { value: THREE.Vector3 }; uTime: { value: number };
 }
 
 /** A lit fur-shell material; `map` colours the coat, the shader cuts it into hair strands. */
 export function furShellMaterial(opts: { length: number; comb: number; density: number }) {
   const u: FurUniforms = {
-    uFurLen: { value: opts.length }, uGravity: { value: 0.3 }, uComb: { value: opts.comb }, uSway: { value: new THREE.Vector3() },
+    uFurLen: { value: opts.length }, uGravity: { value: 0.22 }, uComb: { value: opts.comb }, uSway: { value: new THREE.Vector3() },
     uTip: { value: new THREE.Color(1, 1, 1) }, uTipAmt: { value: 0.25 }, uDensity: { value: opts.density },
     uBase: { value: new THREE.Color() }, uShade: { value: new THREE.Color() }, uLight: { value: new THREE.Color() }, uUnder: { value: 1 },
+    uBoneSway: { value: Array.from({ length: MAX_SWAY_BONES }, () => new THREE.Vector3()) },
+    uWind: { value: new THREE.Vector3() }, uTime: { value: 0 },
   };
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.92, metalness: 0 });
   mat.onBeforeCompile = (sh) => {
@@ -75,13 +84,27 @@ export function furShellMaterial(opts: { length: number; comb: number; density: 
       .replace('#include <common>', `#include <common>
 attribute float aLayer; attribute float aLen; attribute vec2 aCoat;
 uniform float uFurLen; uniform float uGravity; uniform float uComb; uniform vec3 uSway;
+uniform vec3 uBoneSway[${MAX_SWAY_BONES}]; uniform vec3 uWind; uniform float uTime;
 varying vec3 vRest; varying float vLayer; varying vec2 vCoat;`)
       .replace('#include <skinning_vertex>', `#include <skinning_vertex>
 vRest = position; vLayer = aLayer; vCoat = aCoat;
 float fl = uFurLen * aLen;
-transformed += normalize(objectNormal) * fl * aLayer;
-float droop = aLayer * aLayer * fl;
-transformed += (vec3(0.0, -uGravity, -uComb) + uSway) * droop;`);
+vec3 hn = normalize(objectNormal);
+// forces bending this hair: gravity, the groomed direction, inertia + air drag from the body's motion
+vec3 bend = vec3(0.0, -uGravity, -uComb) + uSway;
+#ifdef USE_SKINNING
+  bend += uBoneSway[int(skinIndex.x)] * skinWeight.x + uBoneSway[int(skinIndex.y)] * skinWeight.y
+        + uBoneSway[int(skinIndex.z)] * skinWeight.z + uBoneSway[int(skinIndex.w)] * skinWeight.w;
+#endif
+// wind: gusts with ripples travelling across the coat (longer hair catches more of it)
+float ph = dot(position, vec3(55.0, 31.0, 73.0));
+float ripple = sin(uTime * 4.3 + ph) * 0.6 + sin(uTime * 7.1 - ph * 1.7) * 0.4;
+bend += uWind * (0.65 + 0.45 * ripple) * (0.5 + 0.5 * aLen);
+// a hair of fixed length: it leaves the skin along the normal and curves more towards the tip
+vec3 hdir = hn + bend * aLayer * 1.15;
+float into = dot(hdir, hn);
+if (into < 0.2) hdir += hn * (0.2 - into); // never folds into the body
+transformed += normalize(hdir) * fl * aLayer;`);
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
 uniform vec3 uTip; uniform float uTipAmt; uniform float uDensity;
