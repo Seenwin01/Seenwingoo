@@ -50,6 +50,8 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          // the physics engine (Rapier, ~1.7 MB gzipped) loads only when the cat walks to the activity park: don't precache it
+          globIgnores: ['**/rapier-*.js'],
           navigateFallbackDenylist: [/^\/api\//, /^\/ws/, /^\/city/],
           runtimeCaching: [
             {
