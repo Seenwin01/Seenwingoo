@@ -20,7 +20,7 @@ import type { CollisionGrid } from './cityGeometry';
 import type { Town } from './plaza';
 import type { CitySound } from './audio';
 import type { Fx } from './fx';
-import { cityEvents } from './events';
+import { cityEvents, cityCollect, cityFeel } from './events';
 
 export interface GameHost {
   scene: THREE.Scene;
@@ -386,7 +386,7 @@ export class Games {
   private peers = new Map<number, { name: string; coat: string; cat: Cat; x: number; z: number; h: number; s: number; p: number; fin: number }>();
   private online = false;
   private sendT = 0;
-  private myName = load<string>('city_racer_name', `แมว${Math.floor(100 + Math.random() * 900)}`);
+  myName = load<string>('city_racer_name', `แมว${Math.floor(100 + Math.random() * 900)}`);
 
   constructor(private host: GameHost) {
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
@@ -760,6 +760,7 @@ export class Games {
     if (!it || !wallet.spend(it.price)) return;
     this.host.sound.stamp();
     cityEvents.note('buy');
+    if (it.slot !== 'snack') cityCollect.add('item', it.id);
     if (it.slot === 'snack') { this.snacks++; save('city_snacks', this.snacks); }
     else { this.owned.add(id); save('city_cat_items', [...this.owned]); this.wear[it.slot] = id; save('city_cat_wear', this.wear); this.applyWear(); }
     this.toast(`ซื้อ <b>${it.name}</b> แล้ว`, 1.8);
@@ -876,6 +877,9 @@ export class Games {
     cityEvents.note('race');
     if (win) {
       cityEvents.note('race_win');
+      cityCollect.add('rival', r.id);
+      cityCollect.add('racetime', this.host.zone, this.raceT);
+      cityFeel.slowmo(0.6);
       const first = !this.won.has(r.id);
       this.won.add(r.id); save('city_race_won', [...this.won]);
       if (!this.best[r.id] || this.raceT < this.best[r.id]) { this.best[r.id] = this.raceT; save('city_race_best', this.best); }
@@ -1036,6 +1040,7 @@ export class Games {
         const prize = rank === 1 ? 150 : 30;
         wallet.add(prize);
         cityEvents.note('race'); if (rank === 1) cityEvents.note('race_win');
+        cityCollect.add('racetime', this.host.zone, this.raceT);
         this.host.sound.fanfare();
         this.race = 'done'; this.doneT = 5;
         this.cpRing.visible = this.cpBeam.visible = false;
@@ -1177,6 +1182,8 @@ export class Games {
         b.away = 25;
         this.caught++; save('city_butterflies', this.caught);
         cityEvents.note('butterfly');
+        cityCollect.add('butterfly', String(this.flies.indexOf(b) % 5));
+        cityFeel.slowmo(0.5);
         this.pay(15, '🦋 จับผีเสื้อได้!', new THREE.Vector3(b.x, y, b.z));
       }
     }

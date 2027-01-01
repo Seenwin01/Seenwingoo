@@ -12,7 +12,7 @@
  */
 import * as THREE from 'three';
 import { wallet, fmt } from './wallet';
-import { cityEvents, type CityEvent } from './events';
+import { cityEvents, cityCollect, cityFeel, type CityEvent } from './events';
 import type { CollisionGrid, CityData } from './cityGeometry';
 import type { Town } from './plaza';
 import type { CitySound } from './audio';
@@ -62,6 +62,8 @@ export interface JobDef {
   /** null = available here; otherwise why not (e.g. needs the river zone) */
   available: (j: Jobs) => string | null;
   start: (j: Jobs, lv: number, c: JobCat) => Mission | null;
+  /** a job that is run from its own panel (the landlord) */
+  open?: () => void;
   event?: CityEvent;
 }
 
@@ -315,6 +317,7 @@ export class Jobs {
     if (!d || this.mission || !this.lastCat) return;
     const why = d.available(this);
     if (why) { this.toast(why, 2.4); return; }
+    if (d.open) { this.close(); d.open(); return; }
     const m = d.start(this, this.level(id), this.lastCat);
     if (!m) { this.toast('ตอนนี้ยังไม่มีงานนี้ใกล้ๆ ลองเดินไปที่อื่นก่อน', 2.4); return; }
     this.close();
@@ -393,12 +396,14 @@ export class Jobs {
       const nl = this.level(d.id);
       this.toast(`${d.icon} ${m.result ?? 'งานเสร็จ!'}<br>ค่าจ้าง +<b>${fmt(pay)}</b> 🪙${nl > lv ? `<br>⭐ ${d.name} เลเวลอัป! Lv ${nl}` : ''}`, 3);
       if (d.event) cityEvents.note(d.event);
+      cityCollect.add('job', d.id);
     } else this.toast(`${d.icon} ${m.result ?? 'งานไม่สำเร็จ'}`, 2.6);
   }
 
   hit(x: number, z: number, r: number) { for (const [hx, hz, hr] of this.hits) if (Math.hypot(hx - x, hz - z) < hr + r) return true; return false; }
   addHit(x: number, z: number, r: number) { this.hits.push([x, z, r]); }
   target() { return this.mission?.target() ?? null; }
+  boardPos() { return this.board.clone(); }
   stats() { return { board: [this.board.x, this.board.y], busy: this.missionDef?.id ?? null, xp: this.xp, quests: this.quests, hud: this.hudEl.innerText, spots: this.spots.map((s) => [s.btn, s.x, s.z]) }; }
 }
 
@@ -507,7 +512,7 @@ const miceJob: JobDef = {
           if (cc.airborne && d < 0.85) {
             mo.got = true; mo.o.visible = false; got++; pay += each;
             j.host.sound.coin(); j.host.fx.sale(mo.p.x, 0.4, mo.p.y);
-            cityEvents.note('mice');
+            cityEvents.note('mice'); cityFeel.slowmo(0.4);
           }
         }
         if (got >= N) { m.result = `จับหนูได้ครบ ${got} ตัว!`; return pay + 40; }

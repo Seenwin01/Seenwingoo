@@ -11,7 +11,7 @@
  */
 import * as THREE from 'three';
 import { Jobs, beacon, type JobDef, type Mission, type JobCat } from './jobs';
-import { cityEvents } from './events';
+import { cityEvents, cityCollect, cityFeel } from './events';
 import { wallet, fmt } from './wallet';
 import { buildModel } from './vehicles';
 import { Cat } from './cat';
@@ -23,6 +23,10 @@ export const ZONES: Array<{ id: string; name: string; blurb: string }> = [
   { id: 'siphum', name: 'แจ่งศรีภูมิ · คูเมือง', blurb: 'มุมคูเมืองตะวันออกเฉียงเหนือ สนามวิ่งริมคูเมือง' },
 ];
 const FARE = 20;
+export const FISH_LIST = [
+  { n: 'ปลานิล', p: 20, w: 30, kg: 0.8 }, { n: 'ปลาตะเพียน', p: 25, w: 25, kg: 0.6 }, { n: 'ปลาช่อน', p: 40, w: 15, kg: 1.5 }, { n: 'ปลาแรด', p: 60, w: 10, kg: 3 },
+  { n: 'กุ้งก้ามกราม', p: 70, w: 8, kg: 0.3 }, { n: 'รองเท้าแตะเก่า 😅', p: 0, w: 9, kg: 0.4 }, { n: 'ปลาบึก!! 🐟', p: 220, w: 3, kg: 60 },
+];
 
 function load<T>(key: string, fallback: T): T {
   try { const v = localStorage.getItem(key); return v === null ? fallback : (JSON.parse(v) as T); } catch { return fallback; }
@@ -107,6 +111,7 @@ export function installJobs2(j: Jobs) {
   const h = j.host;
   const zone = ZONES.find((z) => z.id === h.zone) ?? ZONES[0];
   // a trip just made (the page reloaded into the new district)
+  cityCollect.add('zone', zone.id);
   if (load<string | null>('city_travel_pending', null)) { save('city_travel_pending', null); setTimeout(() => { cityEvents.note('travel'); j.toast(`🚐 ถึงแล้ว: <b>${zone.name}</b><br>${zone.blurb}`, 3.5); }, 2500); }
 
   // ---- name boards over the landmarks of this district ---------------------------------------------------------
@@ -226,10 +231,7 @@ export function installJobs2(j: Jobs) {
 
   // ---- 🎣 fishing ---------------------------------------------------------------------------------------------------
   const water = findWaterEdge(j, h.spawn, 200);
-  const FISH = [
-    { n: 'ปลานิล', p: 20, w: 30 }, { n: 'ปลาตะเพียน', p: 25, w: 25 }, { n: 'ปลาช่อน', p: 40, w: 15 }, { n: 'ปลาแรด', p: 60, w: 10 },
-    { n: 'กุ้งก้ามกราม', p: 70, w: 8 }, { n: 'รองเท้าแตะเก่า 😅', p: 0, w: 9 }, { n: 'ปลาบึก!! 🐟', p: 220, w: 3 },
-  ];
+  const FISH = FISH_LIST;
   if (water) {
     const w = water;
     const g = new THREE.Group();
@@ -283,9 +285,13 @@ export function installJobs2(j: Jobs) {
           let r = Math.random() * pool.reduce((a, f) => a + f.w, 0);
           const f = pool.find((x) => (r -= x.w) < 0) ?? pool[0];
           state = 'idle'; bob.visible = line.visible = false; casts--;
-          pay += f.p; if (f.p > 0) { caught.push(f.n); cityEvents.note('catch_fish'); }
+          const kg = Math.round(f.kg * (0.6 + Math.random() * 0.9) * 10) / 10;
+          const earn = Math.round(f.p * cityFeel.fishBoost);
+          pay += earn; if (f.p > 0) { caught.push(f.n); cityEvents.note('catch_fish'); }
+          cityCollect.add('fish', f.n, f.p > 0 ? kg : 0);
+          if (f.p >= 100) cityFeel.slowmo(0.7);
           h.sound.coin(); h.fx.sale(spot.x, waterY + 0.5, spot.y);
-          jj.toast(`🎣 ได้<b>${f.n}</b>${f.p ? ` · ${f.p} 🪙` : ''}`, 1.8);
+          jj.toast(`🎣 ได้<b>${f.n}</b>${f.p ? ` หนัก ${kg} กก. · ${earn} 🪙${cityFeel.fishBoost > 1 ? ' (ปลาชุม ×2!)' : ''}` : ''}`, 1.8);
           return true;
         },
         hud: () => `🎣 ${state === 'idle' ? 'กด E เหวี่ยงเบ็ด' : state === 'wait' ? 'รอปลากินเหยื่อ…' : '<b style="color:#ff5a4a;font-size:20px">! ดึงเลย !</b>'} · เหลือ <b>${casts}</b> ครั้ง · ได้ ${caught.length} ตัว (${pay} 🪙)`,
@@ -402,7 +408,7 @@ export function installJobs2(j: Jobs) {
           else if (ang > 22) jj.toast('สถานที่ไม่อยู่กลางภาพ หมุนกล้องให้ตรง', 1.4);
           else {
             const p = Math.round(35 + (h.night() > 0.3 ? 25 : 0));
-            pay += p; i++; cityEvents.note('photo'); h.sound.coin();
+            pay += p; i++; cityEvents.note('photo'); cityCollect.add('photo', L.name); h.sound.coin();
             jj.toast(`📸 ภาพสวย! <b>${L.name}</b> +${p} 🪙`, 1.8);
           }
           return true;

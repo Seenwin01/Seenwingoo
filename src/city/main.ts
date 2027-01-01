@@ -14,6 +14,8 @@ import { buildPark, type Park } from './activity';
 import { Games } from './games';
 import { Jobs } from './jobs';
 import { installJobs2 } from './jobs2';
+import { installLife } from './life';
+import { cityFeel } from './events';
 import { Fx } from './fx';
 import { CameraRig } from './camrig';
 import { COATS } from './catfur';
@@ -417,6 +419,7 @@ let props: ReturnType<typeof buildProps> | null = null;
 let games: Games | null = null;
 let jobs: Jobs | null = null;
 let catHidden = false;
+let life: ReturnType<typeof installLife> | null = null;
 /** walking-surface height: pavements, roads, the plaza */
 let groundAt: (x: number, z: number) => number = () => 0;
 let groundY = 0;
@@ -448,6 +451,7 @@ scene.add(cat.root);
 $('shopBtn').addEventListener('click', () => games?.openShop());
 $('gamesBtn').addEventListener('click', () => games?.openGames());
 $('jobsBtn').addEventListener('click', () => jobs?.openPanel());
+$('bookBtn').addEventListener('click', () => void life?.openBook());
 /** put the cat somewhere (the games' "take me there" and the race start) */
 function teleport(x: number, z: number, h: number) {
   const f = findFree(x, z);
@@ -547,7 +551,7 @@ function drawMini(px: number, pz: number, heading: number) {
     miniCtx.stroke();
   }
   // where to go: the job's next stop (green) and the race's next checkpoint (yellow)
-  for (const [tg, col] of [[jobs?.target(), '#4fd16b'], [games?.target(), '#ffd84a']] as const) {
+  for (const [tg, col] of [[jobs?.target(), '#4fd16b'], [games?.target(), '#ffd84a'], [life?.target(), '#ff7ad9']] as const) {
     if (!tg) continue;
     const mx = Math.max(6, Math.min(W - 6, W / 2 + (tg.x - px) * k)), mz = Math.max(6, Math.min(W - 6, W / 2 + (tg.y - pz) * k));
     miniCtx.fillStyle = col; miniCtx.strokeStyle = '#102010'; miniCtx.lineWidth = 2;
@@ -663,7 +667,7 @@ function tick() {
     mark('firstFrame'); if (DEBUG) (window as unknown as Record<string, unknown>).__cityLoad = loadMarks; }); }
   const realDt = clock.getDelta();
   // cap long stalls (tab switch) but keep slow devices walking at true speed
-  const dt = Math.min(0.25, Math.max(realDt, 0.001)); // never 0: speeds are distance / dt
+  const dt = Math.min(0.25, Math.max(realDt, 0.001)) * cityFeel.scale(realDt); // never 0: speeds are distance / dt; a slow-motion beat on great moments
   simTime += dt;
   watchPerformance(realDt);
   // input → desired direction in camera space
@@ -847,6 +851,7 @@ function tick() {
   }
   games?.update(dt, { pos: p, airborne, catY, heading });
   jobs?.update(dt, { pos: p, airborne, crouch: stalking, heading, speed: moved });
+  life?.update(dt, p, airborne);
   // business game: run any game hours that passed, the shop front the cat stands at
   if (business && bizUi) {
     business.update({ rain: atmos.rainAmt, market: !!market });
@@ -1075,6 +1080,7 @@ async function start() {
       (jobs as unknown as { onBeat?: () => void }).onBeat = () => pk2?.beat();
       jobs.updateChip();
       const j2 = installJobs2(jobs);
+      try { life = installLife(jobs, games, { uiScene, camera }); if (DEBUG) (window as unknown as Record<string, unknown>).__cityLife = life; } catch (e) { console.warn('life unavailable', e); }
       if (games) { games.onTravel = () => { if (j2.stop) { games!.close(); j2.openTravel(); } }; games.onFestival = () => { games!.close(); j2.openFestival(); }; }
       if (DEBUG) (window as unknown as Record<string, unknown>).__cityJobs = jobs;
     } catch (e) { console.warn('jobs unavailable', e); jobs = null; }
