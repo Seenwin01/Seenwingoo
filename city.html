@@ -52,7 +52,13 @@
         background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.22); }
       #joy .knob { position: absolute; left: 35px; top: 35px; width: 50px; height: 50px; border-radius: 50%; background: rgba(212,175,83,0.75); }
       #runBtn { position: fixed; right: 22px; bottom: 90px; z-index: 6; display: none; width: 64px; height: 64px; border-radius: 50%; font-size: 12px; }
-      body.touch #joy, body.touch #runBtn { display: block; }
+      body.touch #joy, body.touch #runBtn, body.touch .actBtn { display: block; }
+      .actBtn { position: fixed; right: 22px; z-index: 6; display: none; width: 56px; height: 56px; border-radius: 50%; font-size: 11px; }
+      #jumpBtn { bottom: 162px; } #pounceBtn { bottom: 90px; right: 96px; } #crouchBtn { bottom: 162px; right: 96px; }
+      #crouchBtn.on { background: #e4b548; color: #1d1a14; }
+      #rainBtn.on { background: #3b5b86; }
+      #fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.25s; z-index: 7; }
+      #fade.on { opacity: 1; }
       body.touch #help { display: none; }
       @media (max-width: 640px) { #minimap { width: 110px; height: 110px; } #title span { display: none; } }
     </style>
@@ -63,6 +69,9 @@
     <div id="topbar">
       <div id="title" class="panel"><b id="placeName">ประตูท่าแพ เชียงใหม่</b><span>ต้นแบบเมืองจริง 3 มิติ · เดินไปที่โต๊ะเกมเพื่อเข้าเล่น</span></div>
       <div id="actions">
+        <button class="btn" id="timeBtn" type="button">☀️ กลางวัน</button>
+        <button class="btn" id="rainBtn" type="button">🌤 ฝนหยุด</button>
+        <button class="btn" id="soundBtn" type="button" aria-label="เสียง">🔊</button>
         <button class="btn" id="qualityBtn" type="button">รายละเอียด: สูง</button>
         <button class="btn gold" id="backBtn" type="button">กลับหน้าเกม</button>
       </div>
@@ -70,14 +79,18 @@
 
     <canvas id="minimap" width="300" height="300" aria-label="แผนที่ย่อ"></canvas>
 
+    <div id="fade"></div>
     <div id="help" class="panel">
-      <kbd>W A S D</kbd> / ลูกศร เดิน · <kbd>Shift</kbd> วิ่ง · ลากเมาส์หมุนกล้อง · ล้อเมาส์ซูม · <kbd>E</kbd> เข้าเล่นเกม
+      <kbd>W A S D</kbd> เดิน · <kbd>Shift</kbd> วิ่ง · <kbd>Space</kbd> กระโดด · <kbd>C</kbd> หมอบ (ค้าง) · <kbd>F</kbd> ตะครุบ · ลากเมาส์หมุนกล้อง · <kbd>E</kbd> เข้าเล่นเกม
     </div>
 
     <div id="prompt" class="panel"><div id="promptText"></div><button class="btn gold" id="enterBtn" type="button">เข้าเล่น</button></div>
 
     <div id="joy" aria-hidden="true"><div class="knob"></div></div>
     <button class="btn" id="runBtn" type="button" aria-label="วิ่ง">วิ่ง</button>
+    <button class="btn actBtn" id="jumpBtn" type="button" aria-label="กระโดด">กระโดด</button>
+    <button class="btn actBtn" id="crouchBtn" type="button" aria-label="หมอบ">หมอบ</button>
+    <button class="btn actBtn" id="pounceBtn" type="button" aria-label="ตะครุบ">ตะครุบ</button>
 
     <div id="attribution">แผนที่ <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a> · ท้องฟ้าและพื้นผิว <a href="https://polyhaven.com" target="_blank" rel="noopener">Poly Haven</a> (CC0)</div>
 
