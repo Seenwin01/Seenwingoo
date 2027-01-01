@@ -212,7 +212,7 @@ window.addEventListener('blur', () => keys.clear());
 
 let camYaw = 0; // camera sits south of the cat, looking north over its back
 let camPitch = 0.42;
-let camDist = 7.5;
+let camDist = 5.2; // close enough to see the cat's face and gait
 let dragging: { id: number; x: number; y: number } | null = null;
 canvas.addEventListener('pointerdown', (e) => {
   if (dragging) return;
