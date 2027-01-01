@@ -22,10 +22,13 @@ export interface Park {
   /** pad height at (x, z), or null off the pad */
   ground(x: number, z: number): number | null;
   update(dt: number, cat: THREE.Vector3): void;
+  /** load Rapier and switch the ball to real rigid-body physics (falls back to the simple model if it fails) */
+  usePhysics(): Promise<boolean>;
+  readonly physics: () => boolean;
   beat(): void;
   setNight(k: number): void;
   onKick: ((strength: number) => void) | null;
-  onGoal: ((goals: number) => void) | null;
+  onGoal: ((goals: number, x: number, z: number) => void) | null;
   stats: () => { goals: number; ball: number[]; kicks: number };
 }
 
@@ -301,6 +304,44 @@ export function buildPark(grid: CollisionGrid, ground: (x: number, z: number) =>
   placeBall();
   let lastCat: THREE.Vector2 | null = null;
 
+  // ---- Rapier rigid-body physics for the ball (park-local frame: x across, z along, y up) -------------------
+  type RapierMod = typeof import('@dimforge/rapier3d-compat');
+  let phys: { R: RapierMod; world: InstanceType<RapierMod['World']>; ball: import('@dimforge/rapier3d-compat').RigidBody; cat: import('@dimforge/rapier3d-compat').RigidBody } | null = null;
+  let physLoading: Promise<boolean> | null = null;
+  const yawQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+  const usePhysics = () => {
+    if (physLoading) return physLoading;
+    physLoading = (async () => {
+      try {
+        const R = (await import('@dimforge/rapier3d-compat')).default as unknown as RapierMod;
+        await (R as unknown as { init: () => Promise<void> }).init();
+        const world = new R.World({ x: 0, y: -9.81, z: 0 });
+        const fixed = (d: import('@dimforge/rapier3d-compat').ColliderDesc, x: number, y: number, z: number, rest = 0.45) => world.createCollider(d.setTranslation(x, y, z).setRestitution(rest).setFriction(0.7));
+        fixed(R.ColliderDesc.cuboid(W / 2 + 1, 0.1, L / 2 + 1), 0, PAD_Y - 0.1, 0, 0.5);
+        // low kerb walls round the pad keep the ball in play
+        fixed(R.ColliderDesc.cuboid(0.1, 0.35, L / 2), W / 2 + 0.1, 0.35, 0); fixed(R.ColliderDesc.cuboid(0.1, 0.35, L / 2), -W / 2 - 0.1, 0.35, 0);
+        fixed(R.ColliderDesc.cuboid(W / 2, 0.35, 0.1), 0, 0.35, L / 2 + 0.1); fixed(R.ColliderDesc.cuboid(W / 2, 0.35, 0.1), 0, 0.35, -L / 2 - 0.1);
+        for (const [sx2, sz2, sr] of solids) fixed(R.ColliderDesc.cylinder(0.7, sr), sx2, 0.7, sz2, 0.3);
+        // the goal: net at the back and sides (a bit springy), crossbar
+        fixed(R.ColliderDesc.cuboid(gw / 2, gh / 2, 0.03), gx, gh / 2, gz + 0.9, 0.15);
+        for (const sgn of [-1, 1]) fixed(R.ColliderDesc.cuboid(0.03, gh / 2, 0.45), gx + (sgn * gw) / 2, gh / 2, gz + 0.45, 0.15);
+        fixed(R.ColliderDesc.cuboid(gw / 2, 0.05, 0.05), gx, gh, gz, 0.4);
+        // the rattan ball: light and bouncy
+        const ball = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(home.x, PAD_Y + BR + 0.01, home.y).setLinearDamping(0.45).setAngularDamping(0.6).setCcdEnabled(true));
+        world.createCollider(R.ColliderDesc.ball(BR).setDensity(12).setRestitution(0.62).setFriction(0.5), ball);
+        // the cat: a kinematic ball that shoves the takraw ball as it walks
+        const catB = world.createRigidBody(R.RigidBodyDesc.kinematicPositionBased().setTranslation(0, -5, 0));
+        world.createCollider(R.ColliderDesc.ball(0.26), catB);
+        phys = { R, world, ball, cat: catB };
+        return true;
+      } catch (e) {
+        console.warn('Rapier failed, simple ball physics', e);
+        return false;
+      }
+    })();
+    return physLoading;
+  };
+
   const park: Park = {
     group: outer as unknown as THREE.Group,
     centre: c,
@@ -315,6 +356,8 @@ export function buildPark(grid: CollisionGrid, ground: (x: number, z: number) =>
     ground(x, z) { const [lx, lz] = toLocal(x, z); return Math.abs(lx) <= W / 2 && Math.abs(lz) <= L / 2 ? PAD_Y : null; },
     onKick: null,
     onGoal: null,
+    usePhysics,
+    physics: () => !!phys,
     update(dt, cat) {
       dt = Math.min(dt, 0.05);
       const [clx, clz] = toLocal(cat.x, cat.z);
@@ -322,6 +365,37 @@ export function buildPark(grid: CollisionGrid, ground: (x: number, z: number) =>
       const catV = lastCat ? catL.clone().sub(lastCat).divideScalar(Math.max(dt, 1e-3)) : new THREE.Vector2();
       lastCat = catL;
       kickCool -= dt;
+      if (phys) {
+        const { world, ball: rb, cat: cb } = phys;
+        if (resetT > 0) { resetT -= dt; if (resetT <= 0) { rb.setTranslation({ x: home.x, y: PAD_Y + BR + 0.02, z: home.y }, true); rb.setLinvel({ x: 0, y: 0, z: 0 }, true); rb.setAngvel({ x: 0, y: 0, z: 0 }, true); } }
+        cb.setNextKinematicTranslation({ x: clx, y: PAD_Y + 0.26, z: clz });
+        // a proper kick when the cat runs into it (the kinematic shove alone is too gentle for a walking cat)
+        const t0 = rb.translation();
+        const off2 = new THREE.Vector2(t0.x - clx, t0.z - clz);
+        if (off2.length() < BR + 0.36 && kickCool <= 0 && resetT <= 0 && t0.y < PAD_Y + 0.6) {
+          const sp = Math.max(1.5, Math.min(9, catV.length() * 1.4));
+          off2.normalize();
+          rb.setLinvel({ x: off2.x * sp + catV.x * 0.3, y: Math.min(3.2, sp * 0.35), z: off2.y * sp + catV.y * 0.3 }, true);
+          rb.setAngvel({ x: off2.y * sp * 4, y: (Math.random() - 0.5) * 4, z: -off2.x * sp * 4 }, true);
+          kickCool = 0.25; kicks++;
+          park.onKick?.(sp / 6);
+        }
+        world.timestep = dt;
+        world.step();
+        const t = rb.translation(), q = rb.rotation();
+        bp.set(t.x, t.z); by = Math.max(0, t.y - PAD_Y - BR);
+        const v = rb.linvel(); bv.set(v.x, v.z);
+        if (resetT <= 0 && bp.y > gz && bp.y < gz + 0.9 && Math.abs(bp.x - gx) < gw / 2 - BR && by < gh) {
+          goals++; resetT = 1.6;
+          { const gw2 = toWorld(bp.x, bp.y); park.onGoal?.(goals, gw2.x, gw2.y); }
+        }
+        // stuck outside the pad somehow: bring it home
+        if (Math.abs(bp.x) > W / 2 + 0.5 || Math.abs(bp.y) > L / 2 + 0.5 || t.y < -1) resetT = Math.max(resetT, 0.01);
+        placeBall();
+        ballMesh.quaternion.copy(yawQ).multiply(new THREE.Quaternion(q.x, q.y, q.z, q.w));
+        if (drumT > 0) drumT -= dt;
+        return;
+      }
       if (resetT > 0) { resetT -= dt; if (resetT <= 0) { bp.copy(home); bv.set(0, 0); by = 0; bvy = 0; } }
       // the cat runs into the ball: kick it away, harder the faster it runs
       const off = bp.clone().sub(catL);
@@ -344,7 +418,7 @@ export function buildPark(grid: CollisionGrid, ground: (x: number, z: number) =>
       // goal: through the mouth, under the bar
       if (resetT <= 0 && bp.y > gz && bp.y < gz + 0.9 && Math.abs(bp.x - gx) < gw / 2 - BR && by < gh) {
         goals++; resetT = 1.6; bv.multiplyScalar(0.2);
-        park.onGoal?.(goals);
+        { const gw2 = toWorld(bp.x, bp.y); park.onGoal?.(goals, gw2.x, gw2.y); }
       }
       // the net and posts stop it; so does the pad's edge
       if (bp.y > gz + 0.9 - BR && Math.abs(bp.x - gx) < gw / 2) { bp.y = gz + 0.9 - BR; bv.y = -Math.abs(bv.y) * 0.3; }

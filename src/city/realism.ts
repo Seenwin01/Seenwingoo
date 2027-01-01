@@ -1,3 +1,5 @@
+// Ashima / stegu simplex noise (webgl-noise, MIT)
+import snoise2 from 'webgl-noise/src/noise2D.glsl?raw';
 import * as THREE from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import type { Pass } from 'three/examples/jsm/postprocessing/Pass.js';
@@ -342,9 +344,8 @@ export function macroVariation<T extends THREE.Material>(mat: T, scale = 9, stre
         `#include <common>
 varying vec3 vMacroW;
 uniform vec3 uMacro;
-float mHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float mNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(mHash(i), mHash(i + vec2(1, 0)), f.x), mix(mHash(i + vec2(0, 1)), mHash(i + vec2(1, 1)), f.x), f.y); }`
+${snoise2}
+float mNoise(vec2 p) { return snoise(p) * 0.5 + 0.5; }`
       )
       .replace(
         '#include <map_fragment>',

@@ -176,6 +176,7 @@ export function buildTemples(city: BuiltCity, grid: CollisionGrid, high: boolean
     const g = p.build();
     if (!g) return;
     const m = new THREE.Mesh(g, mat);
+    m.userData.camCollide = true;
     m.castShadow = high;
     m.receiveShadow = high;
     group.add(m);

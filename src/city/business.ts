@@ -241,6 +241,21 @@ export class Business {
     return out;
   }
 
+  /** steam sources: the noodle pot and the coffee on the table of each open food business */
+  steamSpots() {
+    const out: Array<{ x: number; y: number; z: number }> = [];
+    const hod = ((nowHour() % 24) + 24) % 24;
+    for (const s of this.st.shops) {
+      if ((s.type !== 'noodle' && s.type !== 'cafe') || !this.isOpen(s, hod)) continue;
+      const p = this.plotMap.get(s.plot);
+      if (!p) continue;
+      const [lx, lz, y] = s.type === 'noodle' ? [-1.5, 0.4, 1.35] : [s.level >= 2 ? 0.9 : 0.6, 0.75, 0.95];
+      const wx = p.x - p.nx * 1.3, wz = p.z - p.nz * 1.3;
+      out.push({ x: wx + lx * p.nz + lz * p.nx, y, z: wz - lx * p.nx + lz * p.nz });
+    }
+    return out;
+  }
+
   hit(x: number, z: number, r: number) {
     for (const [sx, sz, sr] of this.solids) if (Math.hypot(sx - x, sz - z) < sr + r) return true;
     return false;

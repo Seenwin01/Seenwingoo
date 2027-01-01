@@ -1,3 +1,4 @@
+import { Howler } from 'howler';
 /*
  * City soundscape, synthesised with the Web Audio API (no audio files to download).
  *  - distant traffic rumble (filtered noise with slow swells), quieter at night
@@ -30,12 +31,22 @@ export class CitySound {
 
   start() {
     if (this.ctx) { if (this.ctx.state === 'suspended') void this.ctx.resume(); return; }
-    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
+    // howler.js owns the AudioContext: it unlocks audio on iPhone/Android after the first touch and gives one global
+    // mute. Our synthesised sounds play through Howler's master gain (autoSuspend off: we play no Howl files).
+    Howler.autoSuspend = false;
+    Howler.volume(Howler.volume()); // creates Howler.ctx + Howler.masterGain
+    let ctx = Howler.ctx as AudioContext | null;
+    let out: AudioNode | null = Howler.masterGain ?? null;
+    if (!ctx) {
+      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx) return;
+      ctx = new Ctx();
+      out = ctx.destination;
+    }
+    if (ctx.state === 'suspended') void ctx.resume();
     this.ctx = ctx;
     const comp = ctx.createDynamicsCompressor();
-    comp.connect(ctx.destination);
+    comp.connect(out ?? ctx.destination);
     this.master = ctx.createGain();
     this.master.gain.value = this.muted ? 0 : 0.9;
     this.master.connect(comp);
@@ -127,6 +138,7 @@ export class CitySound {
 
   setMuted(m: boolean) {
     this.muted = m;
+    Howler.mute(m);
     if (this.ctx) this.master.gain.setTargetAtTime(m ? 0 : 0.9, this.ctx.currentTime, 0.1);
   }
 

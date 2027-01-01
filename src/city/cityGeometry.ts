@@ -399,6 +399,7 @@ export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoS
         ? new THREE.MeshStandardMaterial({ vertexColors: true, ...photoMaterialParams(photo.brick, 1.2), color: lin(1.15, 1.1, 1.08) })
         : new THREE.MeshStandardMaterial({ vertexColors: true, map: brickS!.map, normalMap: brickS!.normalMap, roughnessMap: brickS!.roughnessMap, normalScale: new THREE.Vector2(1.3, 1.3) }), 4, 0.2, 0.06)
     );
+    wallMesh.userData.camCollide = true;
     wallMesh.castShadow = high;
     wallMesh.receiveShadow = high;
     group.add(wallMesh);
@@ -520,6 +521,7 @@ export function buildCity(data: CityData, quality: 'high' | 'low', photo: PhotoS
     const mesh = new THREE.Mesh(mb.build(), mat);
     mesh.castShadow = high;
     mesh.receiveShadow = high;
+    mesh.userData.camCollide = true; // the camera stops at buildings (BVH raycast)
     group.add(mesh);
   }
 

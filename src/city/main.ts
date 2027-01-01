@@ -11,6 +11,8 @@ import { buildMarket, marketDefaultOn, type Market } from './market';
 import { MarketUI } from './marketUi';
 import { Business } from './business';
 import { buildPark, type Park } from './activity';
+import { Fx } from './fx';
+import { CameraRig } from './camrig';
 import { BusinessUI } from './businessUi';
 import { wallet } from './wallet';
 import { tileStatic } from './tiles';
@@ -23,12 +25,8 @@ import { buildProps } from './props';
 import { buildStreetSigns } from './signs';
 import { KINDS as STALL_KINDS } from './market';
 const STALL_LABEL: Record<string, string> = Object.fromEntries(Object.entries(STALL_KINDS).map(([k, v]) => [k, v.label]));
-import { DustParticles, makeColorGradePass, setupSky } from './realism';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { DustParticles, setupSky } from './realism';
+import { makePost, type Post } from './post';
 
 const AREA = new URLSearchParams(location.search).get('area') || 'thaphae';
 const DEBUG = new URLSearchParams(location.search).has('debug');
@@ -90,6 +88,7 @@ const scene = new THREE.Scene();
 scene.fog = new THREE.Fog('#d9d3c3', 140, 480);
 
 const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 1500);
+const rig = new CameraRig(camera);
 /** signs & table rings: drawn after ambient occlusion / grading so they stay crisp and true-colour */
 const uiScene = new THREE.Scene();
 // Physical sky, also baked into an environment map → image-based lighting & reflections ("HDRI sky")
@@ -156,36 +155,16 @@ let justLanded = 0;
 // Post-processing (high detail only): tone mapping → film colour grade.
 // Ambient occlusion is baked into the geometry instead (free at runtime; screen-space AO halved
 // the frame rate on integrated laptop GPUs).
-let composer: EffectComposer | null = null;
-let bloom: UnrealBloomPass | null = null;
-let gtao: GTAOPass | null = null;
+let composer: Post | null = null;
 function setupComposer() {
-  // economy detail on a computer still gets bloom (cheap); phones in economy render straight to the screen
+  // economy detail on a computer still gets bloom and the film grade (one merged pass: cheap);
+  // phones in economy render straight to the screen
   if (quality !== 'high' && isTouch) return;
-  composer = new EffectComposer(renderer);
-  composer.addPass(new RenderPass(scene, camera));
-  const w = window.innerWidth, h = window.innerHeight;
-  if (quality === 'high') {
-    // ambient occlusion: soft darkening in corners, under eaves, where walls meet the ground
-    gtao = new GTAOPass(scene, camera, w, h);
-    gtao.output = GTAOPass.OUTPUT.Default;
-    gtao.blendIntensity = 0.85;
-    gtao.updateGtaoMaterial({ radius: 0.9, distanceExponent: 1.4, thickness: 1.2, scale: 1.0, samples: 12 });
-    gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 12 });
-    composer.addPass(gtao);
-  }
-  // bloom: bright lamps, signs and headlights glow a little, like a real camera lens (stronger at night)
-  bloom = new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.12, 0.55, 1.15);
-  composer.addPass(bloom);
-  // signs drawn on top like game markers
-  const ui = new RenderPass(uiScene, camera);
-  ui.clear = false;
-  ui.clearDepth = true;
-  composer.addPass(ui);
-  composer.addPass(new OutputPass());
-  composer.addPass(makeColorGradePass());
+  composer = makePost(renderer, scene, uiScene, camera, { ao: quality === 'high', smaa: !isTouch });
 }
 
+// particles (three.quarks): steam, rain splashes, confetti, drum dust, coin sparkle
+const fx = new Fx(scene, quality === 'high');
 const clouds = new Clouds();
 scene.add(clouds.mesh);
 const dust = new DustParticles();
@@ -209,7 +188,6 @@ function applyQuality() {
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
-  composer?.setPixelRatio(renderer.getPixelRatio());
   composer?.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
@@ -331,6 +309,7 @@ let camYaw = 0; // camera sits south of the cat, looking north over its back
 let firstPerson = false;
 function toggleView() {
   firstPerson = !firstPerson;
+  rig.setFirstPerson(firstPerson);
   $('viewBtn').classList.toggle('on', firstPerson);
   $('viewBtn').textContent = firstPerson ? '👁 มุมแมว' : '🎥 มุมกล้อง';
 }
@@ -341,7 +320,8 @@ function panOf(x: number, z: number) {
   return (dx * Math.cos(camYaw) - dz * Math.sin(camYaw)) / d;
 }
 let camPitch = 0.42;
-let camDistNow = 3.9; // after collision
+const camEye = new THREE.Vector3(), camLook = new THREE.Vector3(), camOrbit = new THREE.Vector3();
+let camSnap = true;
 let camDist = 3.9; // close enough to see the cat's face and gait
 let dragging: { id: number; x: number; y: number } | null = null;
 canvas.addEventListener('pointerdown', (e) => {
@@ -438,6 +418,7 @@ let marketUi: MarketUI | null = null;
 let business: Business | null = null;
 let park: Park | null = null;
 let nearDrum = false;
+let parkPhysAsked = false;
 let bizUi: BusinessUI | null = null;
 let nearPlot: ReturnType<Business['nearest']> = null;
 let visitSoundT = 0;
@@ -453,7 +434,7 @@ let nearKiosk: Kiosk | null = null;
 
 function tryEnter() {
   if (nearKiosk) location.href = '/';
-  else if (nearDrum && park) { park.beat(); sound.drum(1); bizUi?.toast('🥁 ตึง! ตึง! กลองสะบัดชัย', 1.4); }
+  else if (nearDrum && park) { park.beat(); sound.drum(1); fx.drum(park.drum.x, 0.6, park.drum.y); bizUi?.toast('🥁 ตึง! ตึง! กลองสะบัดชัย', 1.4); }
   else if (marketUi?.near && !marketUi.open) marketUi.openNear();
   else if (nearPlot && bizUi) bizUi.openPlot(nearPlot);
 }
@@ -631,7 +612,9 @@ let simTime = 0;
 const camTarget = new THREE.Vector3();
 
 let firstFrame = true;
+let dbg: { begin(): void; end(): void } | null = null;
 function tick() {
+  dbg?.begin();
   if (firstFrame) { firstFrame = false; requestAnimationFrame(() => {
     try {
       if (shaderFailed && !sessionStorage.getItem('city_gl_retry')) { sessionStorage.setItem('city_gl_retry', '1'); location.reload(); return; }
@@ -781,35 +764,22 @@ function tick() {
   const p = cat.root.position;
   camTarget.lerp(new THREE.Vector3(p.x, 0.45 + groundY + catY * 0.5, p.z), Math.min(1, dt * 8));
   // camera collision: march from the cat towards the camera and stop just before a wall or building
-  let allowed = camDist;
-  if (grid) {
-    const cx = Math.sin(camYaw) * Math.cos(camPitch), cz = Math.cos(camYaw) * Math.cos(camPitch), cy = Math.sin(camPitch);
-    for (let d = 0.6; d <= camDist; d += 0.25) {
-      const y = camTarget.y + cy * d + 0.4;
-      // walls are 5.2 m, buildings at least 3 m: above that the camera can pass over
-      if (y < 5.4 && grid.solid(camTarget.x + cx * d, camTarget.z + cz * d)) { allowed = Math.max(0.8, d - 0.45); break; }
-    }
-  }
-  camDistNow += (allowed - camDistNow) * Math.min(1, dt * (allowed < camDistNow ? 18 : 4)); // snap in fast, ease back out
-  const cd = camDistNow * Math.cos(camPitch);
-  camera.position.set(
-    camTarget.x + Math.sin(camYaw) * cd,
-    camTarget.y + Math.sin(camPitch) * camDistNow + 0.4,
-    camTarget.z + Math.cos(camYaw) * cd
-  );
-  camera.lookAt(camTarget.x, camTarget.y + 0.3, camTarget.z);
-  cat.root.visible = !firstPerson;
-  if (firstPerson) {
-    // the cat's own eyes: low, just above the nose, looking where the camera faces
+  // follow camera (camera-controls: smoothing + BVH collision with the buildings) blended with the cat's eyes
+  {
     const fx = -Math.sin(camYaw), fz = -Math.cos(camYaw);
     const eyeY = groundY + catY + (stalking ? 0.23 : 0.36);
-    camera.position.set(p.x + Math.sin(heading) * 0.3, eyeY, p.z + Math.cos(heading) * 0.3);
+    camEye.set(p.x + Math.sin(heading) * 0.3, eyeY, p.z + Math.cos(heading) * 0.3);
     const pitch = THREE.MathUtils.clamp(0.3 - camPitch, -0.9, 0.7);
-    camera.lookAt(camera.position.x + fx, eyeY + Math.tan(pitch), camera.position.z + fz);
+    camLook.set(camEye.x + fx, eyeY + Math.tan(pitch), camEye.z + fz);
+    camOrbit.set(camTarget.x, camTarget.y + 0.35, camTarget.z);
+    rig.update(dt, camOrbit, camYaw, camPitch, camDist, camEye, camLook, camSnap);
+    camSnap = false;
   }
+  cat.root.visible = rig.firstPersonAmount < 0.6;
 
   clouds.update(dt, camera, sunDir, atmos.night, atmos.time === 'sunset', atmos.rainAmt);
-  if (bloom) { bloom.strength = 0.08 + atmos.night * 0.3; bloom.threshold = 1.2 - atmos.night * 0.2; }
+  composer?.setNight(atmos.night);
+  fx.update(dt, cat.root.position, atmos.rainAmt);
   // sun & shadow box follow the player
   sun.position.set(p.x + sunDir.x * 200, sunDir.y * 200, p.z + sunDir.z * 200);
   sun.target.position.set(p.x, 0, p.z);
@@ -826,6 +796,8 @@ function tick() {
   const prompt = $('prompt');
   // activity park: the takraw ball, lanterns at night, the drum within reach
   if (park) {
+    // real ball physics (Rapier) is a big download: fetch it only when the cat heads for the park
+    if (!parkPhysAsked && Math.hypot(park.centre.x - p.x, park.centre.y - p.z) < 45) { parkPhysAsked = true; if (!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) void park.usePhysics(); }
     park.update(dt, p);
     park.setNight(atmos.night);
     nearDrum = !nearKiosk && Math.hypot(park.drum.x - p.x, park.drum.y - p.z) < 1.7;
@@ -892,11 +864,13 @@ function tick() {
     const w = window as unknown as Record<string, unknown>;
     w.__city = { fps, pos: [p.x, p.z], counts: city?.counts, near: nearKiosk?.label ?? null, heading, camYaw, dt, simTime, speed: moved, autoLowered, catY, airborne, airPounce, windup, stalking };
     w.__cityBlocked = (x: number, z: number) => grid?.blocked(x, z, 0.45);
-    w.__cityTeleport = (x: number, z: number) => { p.x = x; p.z = z; camTarget.set(x, 0.6, z); };
-    w.__cityCam = (yaw: number, pitch: number, dist: number) => { camYaw = yaw; camPitch = pitch; camDist = dist; };
+    w.__cityTeleport = (x: number, z: number) => { p.x = x; p.z = z; camTarget.set(x, 0.6, z); camSnap = true; };
+    w.__cityCam = (yaw: number, pitch: number, dist: number) => { camYaw = yaw; camPitch = pitch; camDist = dist; camSnap = true; };
+    w.__cityRig = () => ({ colliders: rig.colliders, dist: rig.distance, fp: rig.firstPersonAmount });
     w.__cityView = toggleView;
     w.__cityKiosks = kiosks.map((k) => [k.pos.x, k.pos.z, k.label]);
   }
+  dbg?.end();
   requestAnimationFrame(tick);
 }
 
@@ -964,13 +938,13 @@ async function start() {
     scene.add(pk.group);
     groundAt = (x, z) => pk.ground(x, z) ?? streets.ground(x, z);
     pk.onKick = (k) => sound.kick(k);
-    pk.onGoal = (n) => { sound.fanfare(); bizUi?.toast(`⚽ เข้าประตู! (${n} ลูก)`, 2); };
+    pk.onGoal = (n, gx, gz) => { fx.goal(gx, 0.4, gz); sound.fanfare(); bizUi?.toast(`⚽ เข้าประตู! (${n} ลูก)`, 2); };
     const sign = textSprite('🎲 ลานกิจกรรม', { size: 36, fg: '#ffffff', bg: '#7a3b1c' });
     sign.userData.ratio = sign.scale.x / sign.scale.y;
     sign.position.set(pk.arch.x, pk.arch.y + 1.6, pk.arch.z);
     uiScene.add(sign);
     labels.push({ sprite: sign, pos: sign.position });
-    if (DEBUG) (window as unknown as Record<string, unknown>).__cityPark = { centre: [pk.centre.x, pk.centre.y], tables: pk.tables.map((t) => [t.x, t.y]), drum: [pk.drum.x, pk.drum.y], stats: pk.stats };
+    if (DEBUG) (window as unknown as Record<string, unknown>).__cityPark = { centre: [pk.centre.x, pk.centre.y], tables: pk.tables.map((t) => [t.x, t.y]), drum: [pk.drum.x, pk.drum.y], stats: pk.stats, physics: pk.physics };
   }
   kioskDefs.forEach(([i, label, color]) => {
     if (park) { const t = park.tables[i]; addKiosk(t.x, t.y, label, color); return; }
@@ -1020,11 +994,13 @@ async function start() {
     bizUi = new BusinessUI(business, sound);
     crowd.pull = (x, z) => business!.pull(x, z);
     crowd.keeperSpots = () => business!.keeperSpots();
+    fx.steamSpots = () => business!.steamSpots();
     crowd.addKeepers(quality === 'high' ? 10 : 6, quality === 'high');
     crowd.onVisit = (x, z, mine) => {
-      if (!mine || visitSoundT > 0) return;
+      if (!mine) return;
       const d = Math.hypot(x - cat.root.position.x, z - cat.root.position.z);
-      if (d < 14) { sound.coin(); visitSoundT = 2.5; }
+      if (d < 25) fx.sale(x, 2.0, z);
+      if (d < 14 && visitSoundT <= 0) { sound.coin(); visitSoundT = 2.5; }
     };
     if (DEBUG) {
       const w = window as unknown as Record<string, unknown>;
@@ -1069,6 +1045,8 @@ async function start() {
   mark('traffic');
   const noTile = DEBUG && new URLSearchParams(location.search).has('notile');
   const tiled = noTile ? [] : [tileStatic(city.group), tileStatic(town.group), tileStatic(streets.group), tileStatic(temples.group), props ? tileStatic(props.group) : { split: 0, tiles: 0 }, market ? tileStatic(market.group) : { split: 0, tiles: 0 }];
+  // the camera stops at buildings, the wall and temples (BVH per tile)
+  rig.setColliders([city.group, temples.group]);
   if (DEBUG) {
     const w = window as unknown as Record<string, unknown>;
     w.__cityTiles = tiled;
@@ -1127,6 +1105,17 @@ async function start() {
   loading.style.display = 'none';
   if (DEBUG) console.log('city ready', city.counts, Math.round(performance.now() - t0) + 'ms');
   canvas.focus();
+  // developer panel: lil-gui + stats.js, downloaded only with ?debug=1&gui
+  if (DEBUG && new URLSearchParams(location.search).has('gui')) {
+    void import('./debugPanel').then((m) => {
+      dbg = m.setupDebug({
+        renderer, scene, fog: scene.fog as THREE.Fog, rig, business, park,
+        setTime: (t) => { atmos.setTime(t); $('timeBtn').textContent = TIME_LABEL[t]; },
+        setRain: (on) => { atmos.rain = on; },
+        info: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles }),
+      });
+    });
+  }
   requestAnimationFrame(tick);
 }
 
