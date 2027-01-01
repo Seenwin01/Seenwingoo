@@ -33,6 +33,8 @@ const S = 1.25; // display scale (close to life size; a touch bigger so it reads
 // ---------------------------------------------------------------------------
 // coat colours (Persian coats are solid or tipped: base, a darker and a lighter shade)
 let coat: Coat = COATS[0];
+/** set only while a rival cat is being built, so its coat never touches the player's saved one */
+let coatOverride: string | null = null;
 const loadCoat = () => { try { return COATS.find((c) => c.id === localStorage.getItem('city_cat_coat')) ?? COATS[0]; } catch { return COATS[0]; } };
 
 export function hash(x: number, y: number) {
@@ -285,6 +287,8 @@ export class Cat {
   private furU: FurUniforms[] = [];
   private eyesRig!: Eyes;
   private skeleton!: THREE.Skeleton;
+  private headGroup!: THREE.Group;
+  private worn: Record<string, THREE.Object3D | null> = { head: null, neck: null };
   private bodyFurU!: FurUniforms;
   private headFurU!: FurUniforms;
   /** hair dynamics: one spring-damper per bone (rig space) fed by the bone's real acceleration and air drag */
@@ -314,7 +318,7 @@ export class Cat {
   private wiggleT = 0;
 
   constructor(private layers = 12) {
-    coat = loadCoat();
+    coat = coatOverride ? (COATS.find((c) => c.id === coatOverride) ?? COATS[0]) : loadCoat();
     this.coat = coat;
     this.root.add(this.rig);
     this.rig.scale.setScalar(S);
@@ -456,6 +460,7 @@ export class Cat {
     // ---- head (rigid, parented to the head bone) --------------------------
     const head = new THREE.Group();
     this.headBone.add(head);
+    this.headGroup = head;
     const mk = (g: THREE.BufferGeometry, m: THREE.Material, p: THREE.Vector3, s = V(1, 1, 1)) => {
       const mesh = new THREE.Mesh(g, m);
       mesh.position.copy(p);
@@ -649,12 +654,31 @@ export class Cat {
   private applyCoatUniforms() {
     const rgb = (c: THREE.Color, a: number[]) => c.setRGB(a[0] / 255, a[1] / 255, a[2] / 255, THREE.SRGBColorSpace);
     for (const u of this.furU) {
-      rgb(u.uTip.value, coat.tip); u.uTipAmt.value = coat.tipAmt;
-      rgb(u.uBase.value, coat.base); rgb(u.uShade.value, coat.shade); rgb(u.uLight.value, coat.light); u.uUnder.value = coat.under;
+      const c = this.coat;
+      rgb(u.uTip.value, c.tip); u.uTipAmt.value = c.tipAmt;
+      rgb(u.uBase.value, c.base); rgb(u.uShade.value, c.shade); rgb(u.uLight.value, c.light); u.uUnder.value = c.under;
     }
     // lids: the fur round the eyes (between the golden crown and the white cheeks)
-    const lid = new THREE.Color(); rgb(lid, coat.base.map((v, i) => (v + coat.light[i]) / 2));
+    const lid = new THREE.Color(); rgb(lid, this.coat.base.map((v, i) => (v + this.coat.light[i]) / 2));
     this.eyesRig?.setLidColour(lid);
+  }
+
+  /** another cat (a race rival) in its own coat; the player's coat and saved choice stay as they are */
+  static rival(layers: number, coatId: string) {
+    const keep = coat;
+    coatOverride = coatId;
+    try { return new Cat(layers); } finally { coatOverride = null; coat = keep; }
+  }
+
+  /**
+   * Put something on the cat (head-local metres: +z = face, +y = up), or null to take it off.
+   * 'head' sits on the crown, 'neck' round the neck just behind the jaw; both move with the head.
+   */
+  wear(slot: 'head' | 'neck', obj: THREE.Object3D | null) {
+    const old = this.worn[slot];
+    if (old) old.removeFromParent();
+    this.worn[slot] = obj;
+    if (obj) this.headGroup.add(obj);
   }
 
   /** switch the coat (white, cream, silver chinchilla, red, black): repaints the fur, eyes and nose */
