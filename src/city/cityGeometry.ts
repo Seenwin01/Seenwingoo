@@ -632,6 +632,21 @@ export class CollisionGrid {
     return false;
   }
 
+  /** Solid architecture only (buildings, walls) — what the camera must not pass through. */
+  solid(x: number, z: number): boolean {
+    const k = Math.floor(x / this.cell) + ',' + Math.floor(z / this.cell);
+    for (const i of this.cells.get(k) || []) {
+      const f = this.city.footprints[i];
+      if (x >= f.minX && x <= f.maxX && z >= f.minZ && z <= f.maxZ && pointInRing(x, z, f.ring)) return true;
+    }
+    for (const i of this.wallCells.get(k) || []) {
+      const [ax, az, bx, bz] = this.wallSegs[i];
+      if (distToSeg(x, z, ax, az, bx, bz) < 1.8) return true;
+    }
+    for (const w of this.wallPolys) if (x >= w.minX && x <= w.maxX && z >= w.minZ && z <= w.maxZ && pointInRing(x, z, w.ring)) return true;
+    return false;
+  }
+
   blocked(x: number, z: number, radius: number): boolean {
     if (this.trees.size && this.nearTree(x, z, 0.45 + radius)) return true;
     const k = Math.floor(x / this.cell) + ',' + Math.floor(z / this.cell);

@@ -165,6 +165,7 @@ export async function loadHdriSky(
   scene: THREE.Scene,
   high: boolean,
   onReady: (sky: HdriSky) => void,
+  onSharper?: (bg: THREE.Texture) => void,
   ms = 20000
 ): Promise<boolean> {
   const tex = await timeout(loadHdr(`/api/ph/HDRIs/hdr/1k/${SKY}_1k.hdr`).catch(() => null), ms);
@@ -185,8 +186,8 @@ export async function loadHdriSky(
     loadHdr(`/api/ph/HDRIs/hdr/2k/${SKY}_2k.hdr`)
       .then((t2) => {
         t2.mapping = THREE.EquirectangularReflectionMapping;
-        scene.background = t2;
-        tex.dispose();
+        if (onSharper) onSharper(t2);
+        else scene.background = t2;
       })
       .catch(() => {});
   }

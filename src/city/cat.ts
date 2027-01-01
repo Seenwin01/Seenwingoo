@@ -253,6 +253,16 @@ interface LegRig {
 const angDown = (dy: number, dz: number) => Math.atan2(dz, -dy);
 const wrapPi = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
+/** What the player is doing with the cat this frame (set by the game loop). */
+export interface CatAction {
+  crouch?: boolean; // stalking low to the ground
+  windup?: boolean; // the butt-wiggle just before a pounce
+  airborne?: boolean;
+  pounce?: boolean; // airborne in a pounce (front paws reaching) rather than a jump
+  vy?: number; // vertical speed, game units/s (+ = rising)
+  landing?: number; // 1 → 0 just after touching down (absorbs the impact)
+}
+
 export class Cat {
   readonly root = new THREE.Group();
   private rig = new THREE.Group();
@@ -281,6 +291,9 @@ export class Cat {
   private look = new THREE.Vector2();
   private earTwitch = [0, 0];
   private tailFlick = 0;
+  private crouchT = 0;
+  private airT = 0;
+  private wiggleT = 0;
 
   constructor() {
     this.root.add(this.rig);
@@ -548,8 +561,17 @@ export class Cat {
    * @param dt seconds
    * @param speed metres/second the cat actually moved this frame (game units)
    */
-  update(dt: number, speed: number) {
+  update(dt: number, speed: number, act: CatAction = {}) {
     dt = Math.min(dt, 0.1);
+    const air = !!act.airborne;
+    this.airT += ((air ? 1 : 0) - this.airT) * Math.min(1, dt * (air ? 16 : 22));
+    const airB = smooth(0, 1, this.airT);
+    const wantCrouch = act.windup || act.crouch ? 1 : 0;
+    this.crouchT += (Math.max(wantCrouch, (act.landing ?? 0) * 0.75) - this.crouchT) * Math.min(1, dt * (wantCrouch ? 9 : 6));
+    const stalk = smooth(0, 1, this.crouchT) * (1 - airB);
+    this.wiggleT += ((act.windup ? 1 : 0) - this.wiggleT) * Math.min(1, dt * 12);
+    const up = smooth(-1.2, 1.2, (act.vy ?? 0) / S);
+    const pounceAir = act.pounce ? airB : 0;
     this.time += dt;
     const vr = speed / S; // life-size speed
     this.v += (vr - this.v) * Math.min(1, dt * 8);
@@ -563,7 +585,7 @@ export class Cat {
     const turn = THREE.MathUtils.clamp(this.turn, -4, 4);
 
     // ---- gait mix ----------------------------------------------------------
-    const moving = v > 0.04;
+    const moving = v > 0.04 || air || !!act.windup || !!act.crouch;
     const wTrot = smooth(1.35, 1.75, v) * (1 - smooth(2.4, 2.9, v));
     const wGallop = smooth(2.4, 2.9, v);
     const wWalk = Math.max(0, 1 - wTrot - wGallop);
@@ -573,7 +595,7 @@ export class Cat {
     const stride = Math.max(0.12, Math.min(natural, reach / duty));
     this.phase = (this.phase + (v * dt) / stride) % 1;
     const sweep = stride * duty * smooth(0.02, 0.3, v); // foot travel during stance → no sliding
-    const lift = (wWalk * 0.03 + wTrot * 0.042 + wGallop * 0.06) * smooth(0.02, 0.25, v);
+    const lift = (wWalk * 0.03 + wTrot * 0.042 + wGallop * 0.06) * smooth(0.02, 0.25, v) * (1 - stalk * 0.45); // stalking: paws barely lift
     // leg phase offsets [LH, LF, RH, RF]
     const offs = [0, 0, 0, 0].map((_, i) => {
       const walk = [0, 0.25, 0.5, 0.75][i];
@@ -617,7 +639,32 @@ export class Cat {
     this.spine.rotation.set(-flex * 0.12 + sit * 0.06, turn * 0.07 * amp, 0);
     this.chest.rotation.set(-flex * 0.2 + sit * 0.16, turn * 0.07 * amp, -wWalk * Math.sin(ph) * 0.03 * amp);
     // lean into turns like a running animal
-    this.rig.rotation.z = THREE.MathUtils.clamp(-turn * v * 0.05, -0.3, 0.3);
+    this.rig.rotation.z = THREE.MathUtils.clamp(-turn * v * 0.05, -0.3, 0.3) * (1 - airB);
+
+    // stalk / stalk: belly close to the ground, shoulder blades up, head low and level
+    if (stalk > 0.001) {
+      this.pelvis.position.y = THREE.MathUtils.lerp(this.pelvis.position.y, 0.13, stalk);
+      this.pelvis.rotation.x += stalk * 0.06;
+      this.chest.rotation.x += stalk * 0.14;
+    }
+    // wind-up: rump up and the classic side-to-side wiggle
+    if (this.wiggleT > 0.001) {
+      const w = this.wiggleT;
+      this.pelvis.position.y += w * 0.018;
+      this.pelvis.rotation.x += w * 0.1;
+      this.pelvis.rotation.z += Math.sin(this.time * 38) * 0.13 * w;
+      this.pelvis.rotation.y += Math.sin(this.time * 38) * 0.05 * w;
+    }
+    // airborne: nose up on the way up, down towards the landing; a pounce flies long and flat
+    if (airB > 0.001) {
+      const jumpPitch = THREE.MathUtils.lerp(0.28, -0.32, up);
+      const pitch = THREE.MathUtils.lerp(jumpPitch, -0.08, pounceAir);
+      this.pelvis.position.y = THREE.MathUtils.lerp(this.pelvis.position.y, J.pelvis.y, airB);
+      this.pelvis.rotation.x = THREE.MathUtils.lerp(this.pelvis.rotation.x, pitch, airB);
+      // body stretches out in the pounce (like the extended phase of a gallop)
+      this.spine.rotation.x = THREE.MathUtils.lerp(this.spine.rotation.x, 0.1 * pounceAir - 0.06 * (1 - pounceAir) * up, airB);
+      this.chest.rotation.x = THREE.MathUtils.lerp(this.chest.rotation.x, -0.12 * pounceAir, airB);
+    }
 
     // ---- head: level gaze, looks into turns, looks around when idle -------
     if (!moving && this.time > this.lookAt) {
@@ -627,8 +674,8 @@ export class Cat {
     if (moving) this.lookTarget.set(THREE.MathUtils.clamp(turn * 0.25, -0.7, 0.7), 0);
     this.look.lerp(this.lookTarget, Math.min(1, dt * (moving ? 6 : 3)));
     const parentPitch = this.pelvis.rotation.x + this.spine.rotation.x + this.chest.rotation.x;
-    this.neck.rotation.set(-parentPitch * 0.55 - 0.05 + sit * 0.1, this.look.x * 0.45, 0);
-    this.headBone.rotation.set(-parentPitch * 0.45 + this.look.y - bob * 3, this.look.x * 0.55, this.look.x * -0.12);
+    this.neck.rotation.set(-parentPitch * 0.55 - 0.05 + sit * 0.1 + stalk * 0.42 - airB * pounceAir * 0.1, this.look.x * 0.45, 0);
+    this.headBone.rotation.set(-parentPitch * 0.45 + this.look.y - bob * 3 - stalk * 0.5, this.look.x * 0.55, this.look.x * -0.12);
 
     // ears: forward and alert; flick now and then; pressed back a little at a gallop
     for (let i = 0; i < 2; i++) {
@@ -636,7 +683,7 @@ export class Cat {
       this.earTwitch[i] = Math.max(0, this.earTwitch[i] - dt * 5);
       const sx = i === 0 ? 1 : -1;
       const tw = Math.sin(this.earTwitch[i] * Math.PI) * 0.5;
-      this.ears[i].rotation.set(-0.12 - wGallop * 0.45, sx * (0.25 + tw), sx * (-0.38 - tw * 0.4));
+      this.ears[i].rotation.set(-0.12 - wGallop * 0.45 - pounceAir * 0.4, sx * (0.25 + tw - stalk * 0.15), sx * (-0.38 - tw * 0.4 - stalk * 0.25));
     }
 
     // ---- legs (IK) ---------------------------------------------------------
@@ -671,6 +718,28 @@ export class Cat {
         const sitUp = front ? sitToe.clone().add(V(0, 0.028, -0.012)) : sitToe.clone().add(V(0, 0.012, -leg.lenC));
         toe = toe.lerp(sitToe, sit);
         upper = upper.lerp(sitUp, sit);
+      }
+      if (airB > 0.001) {
+        // in the air the paws follow the body: tuck → reach for the ground; pounce = paws out front
+        const x = leg.def.joints[3].x;
+        const dy = this.pelvis.position.y - J.pelvis.y;
+        const P = (y: number, z: number) => V(x, y + dy, z);
+        let aT: THREE.Vector3, aU: THREE.Vector3;
+        if (front) {
+          const tuckT = P(0.085, 0.19), tuckU = P(0.118, 0.165);
+          const reachT = P(0.005, 0.235), reachU = P(0.04, 0.205);
+          const outT = P(0.135, 0.34), outU = P(0.13, 0.3);
+          aT = reachT.clone().lerp(tuckT, up).lerp(outT, pounceAir);
+          aU = reachU.clone().lerp(tuckU, up).lerp(outU, pounceAir);
+        } else {
+          const pushT = P(0.045, -0.3), pushU = P(0.07, -0.25);
+          const tuckT = P(0.085, -0.13), tuckU = P(0.115, -0.19);
+          const backT = P(0.11, -0.335), backU = P(0.12, -0.275);
+          aT = tuckT.clone().lerp(pushT, up).lerp(backT, pounceAir);
+          aU = tuckU.clone().lerp(pushU, up).lerp(backU, pounceAir);
+        }
+        toe = toe.lerp(aT, airB);
+        upper = upper.lerp(aU, airB);
       }
       // rig space → this leg's parent-bone space, relative to the hip/shoulder joint
       const [b0, b1, b2] = leg.bones;
@@ -707,9 +776,27 @@ export class Cat {
       const rx = THREE.MathUtils.lerp(THREE.MathUtils.lerp(idleX, walkX * (1 - wGallop) + gallX * wGallop, amp), sitX, sit);
       const flick = this.tailFlick > 0 && i > 6 ? Math.sin(this.tailFlick * Math.PI) * 0.6 : 0;
       const ry = THREE.MathUtils.lerp(wave * (moving ? 0.05 : 0.12) * (0.4 + k) + flick, sitY, sit) - turn * 0.04 * amp;
-      seg.rotation.set(rx, ry, 0);
+      let fx = rx, fy = ry;
+      if (stalk > 0.001 || this.wiggleT > 0.001) {
+        // stalking: tail low along the ground, tip twitching with excitement
+        const twitch = i > 6 ? Math.sin(this.time * (9 + this.wiggleT * 10) - i) * (0.25 + this.wiggleT * 0.35) : 0;
+        fx = THREE.MathUtils.lerp(fx, i === 0 ? -0.15 : i > 7 ? 0.12 : 0.0, Math.max(stalk, this.wiggleT));
+        fy = THREE.MathUtils.lerp(fy, twitch, Math.max(stalk, this.wiggleT));
+      }
+      if (airB > 0.001) {
+        // the tail is a counterweight: up-and-back in a jump, streaming straight behind in a pounce
+        const jx = i === 0 ? 0.55 - up * 0.25 : 0.02;
+        const px = i === 0 ? 0.12 : 0.0;
+        fx = THREE.MathUtils.lerp(fx, THREE.MathUtils.lerp(jx, px, pounceAir), airB);
+        fy = THREE.MathUtils.lerp(fy, Math.sin(this.time * 6 - i) * 0.03, airB);
+      }
+      seg.rotation.set(fx, fy, 0);
     });
 
-    this.shadowBlob.scale.set(1, 1 - sit * 0.3, 1);
+    const h = Math.max(0, this.root.position.y);
+    this.shadowBlob.position.y = 0.012 - h;
+    const k = 1 / (1 + h * 0.8);
+    this.shadowBlob.scale.set(k, (1 - sit * 0.3) * k, 1);
+    (this.shadowBlob.material as THREE.MeshBasicMaterial).opacity = 0.6 * k;
   }
 }

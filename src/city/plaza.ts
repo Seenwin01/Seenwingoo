@@ -23,6 +23,9 @@ export interface Town {
   /** plaza centre + radius (keeps trees off the open square) */
   plaza: [number, number, number] | null;
   update(dt: number, cat: THREE.Vector3, catSpeed: number): void;
+  /** 0 = day … 1 = full night: shop interiors, signs and street lamps glow */
+  setNight(k: number): void;
+  lampPositions: THREE.Vector3[];
   stats: { facades: number; poles: number; pigeons: number; flying: () => number; birds: () => number[][] };
 }
 
@@ -36,10 +39,14 @@ function canvas(w: number, h: number) {
 }
 const rnd = (i: number) => hash01(i * 7 + 13);
 
-/** 4×2 atlas of 256 px tiles: 0 shutter, 1 glass shop, 2 café, 3 teak doors, 4 teal shutters, 5 brown shutters, 6 aluminium window, 7 louvres */
+/**
+ * 4×3 atlas of 256 px tiles: 0 shutter, 1 glass shop, 2 café, 3 teak doors, 4 teal shutters, 5 brown shutters,
+ * 6 aluminium window, 7 louvres, 8–10 = copies of 4–6 whose rooms are lit at night (see nightAtlas)
+ */
+const ROWS = 3;
 function facadeAtlas(): THREE.CanvasTexture {
   const T = 256;
-  const [c, g] = canvas(T * 4, T * 2);
+  const [c, g] = canvas(T * 4, T * ROWS);
   const tile = (i: number, draw: (x: number, y: number) => void) => draw((i % 4) * T, Math.floor(i / 4) * T);
   const frame = (x: number, y: number, col: string, w = 10) => { g.fillStyle = col; g.fillRect(x, y, T, w); g.fillRect(x, y + T - w, T, w); g.fillRect(x, y, w, T); g.fillRect(x + T - w, y, w, T); };
   // 0 rolling steel shutter, half raised over a dim interior
@@ -98,9 +105,33 @@ function facadeAtlas(): THREE.CanvasTexture {
     g.fillStyle = '#d8d2c2'; g.fillRect(x, y, T, T);
     for (let r = 0; r < 6; r++) for (let k = 0; k < 6; k++) { g.fillStyle = '#3c4a3a'; g.fillRect(x + 16 + k * 38, y + 16 + r * 38, 30, 30); g.fillStyle = '#8fa07e'; g.fillRect(x + 20 + k * 38, y + 20 + r * 38, 22, 10); }
   });
+  // lit twins look identical by day
+  for (const [src, dst] of [[4, 8], [5, 9], [6, 10]]) g.drawImage(c, (src % 4) * T, Math.floor(src / 4) * T, T, T, (dst % 4) * T, Math.floor(dst / 4) * T, T, T);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 4;
+  return t;
+}
+
+/** Emissive atlas: what glows after dark (shop interiors, café, gaps in shutters, curtained windows). */
+function nightAtlas(): THREE.CanvasTexture {
+  const T = 256;
+  const [c, g] = canvas(T * 4, T * ROWS);
+  g.fillStyle = '#000'; g.fillRect(0, 0, T * 4, T * ROWS);
+  const at = (i: number) => [(i % 4) * T, Math.floor(i / 4) * T] as const;
+  const warm = (x: number, y: number, w: number, h: number, a = 1) => {
+    const gr = g.createLinearGradient(x, y, x, y + h); gr.addColorStop(0, `rgba(255,214,150,${a})`); gr.addColorStop(1, `rgba(255,170,90,${a * 0.75})`);
+    g.fillStyle = gr; g.fillRect(x, y, w, h);
+  };
+  { const [x, y] = at(0); warm(x + 10, y + 124, T - 20, T - 130, 0.35); }       // half-open shutter: lit shop inside
+  { const [x, y] = at(1); g.fillStyle = 'rgba(235,245,255,0.95)'; g.fillRect(x + 10, y + 10, T - 20, T - 20); } // glass shop: cool white
+  { const [x, y] = at(2); warm(x + 16, y + 16, T - 32, T - 32, 1); }            // café: warm
+  { const [x, y] = at(3); for (let k = 1; k < 4; k++) { g.fillStyle = 'rgba(255,190,110,0.6)'; g.fillRect(x + k * 64 - 2, y + 10, 4, T - 20); } } // light through the door gaps
+  { const [x, y] = at(8); for (const half of [0, 1]) for (let r = 0; r < 20; r++) { g.fillStyle = 'rgba(255,200,130,0.85)'; g.fillRect(x + 22 + half * 116, y + 28 + r * 11, 96, 5); } }
+  { const [x, y] = at(9); for (const half of [0, 1]) for (let r = 0; r < 20; r++) { g.fillStyle = 'rgba(255,190,120,0.8)'; g.fillRect(x + 22 + half * 116, y + 28 + r * 11, 96, 5); } }
+  { const [x, y] = at(10); warm(x + 14, y + 14, T - 28, T - 28, 0.9); }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 
@@ -147,8 +178,8 @@ function plaqueTexture(): THREE.CanvasTexture {
 
 // atlas UV rects
 const tileUV = (i: number): [number, number, number, number] => {
-  const x = (i % 4) / 4, y = 1 - (Math.floor(i / 4) + 1) / 2;
-  return [x + 0.002, y + 0.004, x + 0.248, y + 0.496];
+  const x = (i % 4) / 4, y = 1 - (Math.floor(i / 4) + 1) / ROWS;
+  return [x + 0.002, y + 0.003, x + 0.248, y + 1 / ROWS - 0.003];
 };
 const signUV = (i: number): [number, number, number, number] => [0, 1 - (i + 1) / SIGNS.length, 1, 1 - i / SIGNS.length];
 
@@ -334,7 +365,8 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
           const c0 = (s0 + s1) / 2 - w / 2;
           const q0 = V(x0, 0, z0).addScaledVector(dir, c0), q1 = V(x0, 0, z0).addScaledVector(dir, c0 + w);
           const wk = rnd(seed + b * 17 + fl * 5);
-          const wTile = wk < 0.3 ? 4 : wk < 0.55 ? 5 : wk < 0.85 ? 6 : 7;
+          let wTile = wk < 0.3 ? 4 : wk < 0.55 ? 5 : wk < 0.85 ? 6 : 7;
+          if (wTile !== 7 && rnd(seed + b * 23 + fl * 3) < 0.45) wTile += 4; // this room has its light on after dark
           wallQuad(facadeMb, q0, q1, nrm, y + 0.85, y + 2.55, 0.03, tileUV(wTile));
           if (rnd(seed + b * 19 + fl) < 0.3) {
             // AC condenser: grey box hung under the window
@@ -353,8 +385,10 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
       }
     }
   });
-  const facadeMat = new THREE.MeshStandardMaterial({ map: facadeAtlas(), roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -1 });
-  const signMat = new THREE.MeshStandardMaterial({ map: signAtlas(), roughness: 0.55 });
+  const facadeMat = new THREE.MeshStandardMaterial({ map: facadeAtlas(), roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -1, emissive: '#ffffff', emissiveMap: nightAtlas(), emissiveIntensity: 0 });
+  const signTex = signAtlas();
+  const signMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.55, emissive: '#ffffff', emissiveMap: signTex, emissiveIntensity: 0 });
+  facadeMat.userData.noWet = signMat.userData.noWet = true;
   const awnTex = (() => {
     const [c, g] = canvas(64, 64);
     g.fillStyle = '#ffffff'; g.fillRect(0, 0, 64, 64);
@@ -362,6 +396,7 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.repeat.set(3, 1); return t;
   })();
   const awnMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: awnTex, roughness: 0.85, side: THREE.DoubleSide });
+  awnMat.userData.noWet = true;
   const acMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 });
   for (const [mb, mat] of [[facadeMb, facadeMat], [signMb, signMat], [awnMb, awnMat], [acMb, acMat]] as const) {
     if (mb.empty) continue;
@@ -373,6 +408,9 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
 
   // ---- power poles, cables, lamps ---------------------------------------------
   const poles: Array<{ p: THREE.Vector3; yaw: number; road: number; side: number }> = [];
+  const lampPositions: THREE.Vector3[] = [];
+  let bulbMat: THREE.MeshStandardMaterial | null = null;
+  let poolMat: THREE.MeshBasicMaterial | null = null;
   data.r.forEach(([line, width, kind], ri) => {
     if (kind !== 0 && kind !== 1) return;
     let acc = 14;
@@ -416,6 +454,7 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
       const head = new THREE.BoxGeometry(0.28, 0.12, 0.6); head.translate(0, 6.95, 2.05);
       return mergeGeometries([arm, head].map((g) => g.toNonIndexed()));
     })();
+    const bulbGeo = new THREE.BoxGeometry(0.22, 0.04, 0.5); bulbGeo.translate(0, 6.88, 2.05);
     const pm = new THREE.InstancedMesh(poleGeo, concrete, poles.length);
     const trafos = poles.filter((_, i) => i % 4 === 1);
     const lamps = poles.filter((_, i) => i % 2 === 0);
@@ -429,6 +468,30 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
     lamps.forEach((p, i) => lm.setMatrixAt(i, m.compose(p.p, q.setFromAxisAngle(UP, p.yaw + (p.side > 0 ? -Math.PI / 2 : Math.PI / 2) + Math.PI), one)));
     tm.count = trafos.length; lm.count = lamps.length;
     for (const im of [pm, tm, lm]) { im.castShadow = high; group.add(im); }
+    // glowing lamp lenses and the pool of light they throw on the road (visible after dark)
+    bulbMat = new THREE.MeshStandardMaterial({ color: '#fff4dc', emissive: '#ffd59a', emissiveIntensity: 0, roughness: 0.3 });
+    const bm = new THREE.InstancedMesh(bulbGeo, bulbMat, Math.max(1, lamps.length));
+    const poolTex = (() => {
+      const [c, g] = canvas(128, 128);
+      const gr = g.createRadialGradient(64, 64, 4, 64, 64, 64);
+      gr.addColorStop(0, 'rgba(255,214,150,1)'); gr.addColorStop(0.45, 'rgba(255,190,120,0.45)'); gr.addColorStop(1, 'rgba(255,170,100,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+      return new THREE.CanvasTexture(c);
+    })();
+    poolMat = new THREE.MeshBasicMaterial({ map: poolTex, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+    const poolGeo = new THREE.PlaneGeometry(10, 10); poolGeo.rotateX(-Math.PI / 2);
+    const pl = new THREE.InstancedMesh(poolGeo, poolMat, Math.max(1, lamps.length));
+    lamps.forEach((p, i) => {
+      const yaw = p.yaw + (p.side > 0 ? -Math.PI / 2 : Math.PI / 2) + Math.PI;
+      q.setFromAxisAngle(UP, yaw);
+      bm.setMatrixAt(i, m.compose(p.p, q, one));
+      const head = V(0, 0, 2.05).applyQuaternion(q).add(p.p);
+      lampPositions.push(head.clone().setY(6.8));
+      pl.setMatrixAt(i, m.compose(head.setY(0.09), new THREE.Quaternion(), one));
+    });
+    bm.count = pl.count = lamps.length;
+    pl.renderOrder = 2;
+    group.add(bm, pl);
 
     // cables: sagging catenaries between neighbouring poles of the same road
     const wpos: number[] = [];
@@ -475,6 +538,13 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
     group,
     plaza,
     update: (dt, cat, v) => { for (const u of updaters) u(dt, cat, v); },
+    setNight: (k) => {
+      facadeMat.emissiveIntensity = k * 1.1;
+      signMat.emissiveIntensity = k * 0.55;
+      if (bulbMat) bulbMat.emissiveIntensity = k * 6;
+      if (poolMat) poolMat.opacity = k * 0.75;
+    },
+    lampPositions,
     stats: { facades, poles: poles.length, pigeons: flock?.count ?? 0, flying: () => flock?.flying() ?? 0, birds: () => flock?.birds() ?? [] },
   };
 }

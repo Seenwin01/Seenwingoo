@@ -3,6 +3,8 @@ import { Cat } from './cat';
 import { buildCity, CollisionGrid, treeSpots, type BuiltCity, type CityData } from './cityGeometry';
 import { buildTrees, loadHdriSky, loadPhotoSurfaces } from './photo';
 import { dressTown, type Town } from './plaza';
+import { Atmosphere, type TimeOfDay } from './atmos';
+import { CitySound } from './audio';
 import { DustParticles, makeColorGradePass, setupSky } from './realism';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -61,6 +63,25 @@ sun.shadow.bias = -0.0005;
 sun.shadow.normalBias = 0.35;
 sun.shadow.radius = 5; // soft shadow edges (PCF filtering)
 scene.add(sun, sun.target);
+
+// time of day, rain, and the soundscape
+const atmos = new Atmosphere({ renderer, scene, sun, hemi, sky: proceduralSky, sunDir, high: quality === 'high' });
+const sound = new CitySound();
+const startSound = () => sound.start();
+window.addEventListener('pointerdown', startSound);
+window.addEventListener('keydown', startSound);
+const TIMES: TimeOfDay[] = ['day', 'sunset', 'night'];
+const TIME_LABEL: Record<TimeOfDay, string> = { day: '☀️ กลางวัน', sunset: '🌇 เย็น', night: '🌙 กลางคืน' };
+function setTimeOfDay(t: TimeOfDay) {
+  const fade = $('fade');
+  fade.classList.add('on');
+  setTimeout(() => { atmos.setTime(t); $('timeBtn').textContent = TIME_LABEL[t]; fade.classList.remove('on'); }, 260);
+}
+$('timeBtn').addEventListener('click', () => setTimeOfDay(TIMES[(TIMES.indexOf(atmos.time) + 1) % TIMES.length]));
+$('rainBtn').addEventListener('click', () => { atmos.rain = !atmos.rain; $('rainBtn').classList.toggle('on', atmos.rain); $('rainBtn').textContent = atmos.rain ? '🌧 ฝนตก' : '🌤 ฝนหยุด'; });
+$('soundBtn').addEventListener('click', () => { sound.start(); sound.setMuted(!sound.muted); $('soundBtn').textContent = sound.muted ? '🔇' : '🔊'; });
+let lastFlying = 0;
+let justLanded = 0;
 
 // Post-processing (high detail only): tone mapping → film colour grade.
 // Ambient occlusion is baked into the geometry instead (free at runtime; screen-space AO halved
@@ -206,6 +227,8 @@ const keys = new Set<string>();
 window.addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (e.code === 'KeyE' || e.code === 'Enter') tryEnter();
+  if (e.code === 'Space' && !e.repeat) doJump();
+  if (e.code === 'KeyF' && !e.repeat) startPounce();
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
@@ -213,6 +236,7 @@ window.addEventListener('blur', () => keys.clear());
 
 let camYaw = 0; // camera sits south of the cat, looking north over its back
 let camPitch = 0.42;
+let camDistNow = 5.2; // after collision
 let camDist = 5.2; // close enough to see the cat's face and gait
 let dragging: { id: number; x: number; y: number } | null = null;
 canvas.addEventListener('pointerdown', (e) => {
@@ -263,6 +287,12 @@ const joyEnd = (e: PointerEvent) => {
 joy.addEventListener('pointerup', joyEnd);
 joy.addEventListener('pointercancel', joyEnd);
 let runHeld = false;
+// jump / crouch / pounce (touch)
+$('jumpBtn').addEventListener('pointerdown', (e) => { doJump(); e.stopPropagation(); });
+$('pounceBtn').addEventListener('pointerdown', (e) => { startPounce(); e.stopPropagation(); });
+const crouchBtn = $('crouchBtn');
+crouchBtn.addEventListener('pointerdown', (e) => { crouchToggle = !crouchToggle; crouchBtn.classList.toggle('on', crouchToggle); e.stopPropagation(); });
+
 const runBtn = $('runBtn');
 runBtn.addEventListener('pointerdown', (e) => { runHeld = true; e.stopPropagation(); });
 runBtn.addEventListener('pointerup', () => (runHeld = false));
@@ -426,6 +456,27 @@ function lowerQualityInPlace() {
   $('qualityBtn').textContent = 'รายละเอียด: ประหยัด (อัตโนมัติ)';
 }
 let heading = Math.PI; // cat faces -z (north) initially
+
+// ---- jumping, crouching, pouncing --------------------------------------------
+const GRAVITY = 16;
+let catY = 0, vy = 0, airborne = false, airPounce = false;
+const airVel = new THREE.Vector2(); // horizontal velocity carried through the air
+const lastVel = new THREE.Vector2();
+let windup = -1; // seconds into the pounce wind-up, -1 = none
+let landT = 0;
+let crouchToggle = false;
+const crouching = () => keys.has('KeyC') || keys.has('ControlLeft') || crouchToggle;
+function doJump() {
+  if (airborne || windup >= 0) return;
+  if (crouching()) { startPounce(); return; } // from a crouch, jump = pounce
+  airborne = true; airPounce = false;
+  vy = 5.8; // ≈1 m high
+  airVel.copy(lastVel);
+}
+function startPounce() {
+  if (airborne || windup >= 0) return;
+  windup = 0;
+}
 let frames = 0, fpsT = 0, fps = 0;
 let simTime = 0;
 const camTarget = new THREE.Vector3();
@@ -446,9 +497,48 @@ function tick() {
   iz += joyVec.y;
   const mag = Math.min(1, Math.hypot(ix, iz));
   const running = keys.has('ShiftLeft') || keys.has('ShiftRight') || runHeld || Math.hypot(joyVec.x, joyVec.y) > 0.95;
-  const maxSpeed = running ? 7 : 2.4;
+  const stalking = crouching();
+  const maxSpeed = windup >= 0 ? 0 : stalking ? 1.0 : running ? 7 : 2.4 * (landT > 0.5 ? 0.5 : 1);
   let moved = 0;
-  if (mag > 0.08 && grid) {
+  lastVel.set(0, 0);
+  if (windup >= 0) {
+    // wind-up: hold still, wiggle… then launch along the heading
+    windup += dt;
+    if (windup > (stalking ? 0.35 : 0.55)) {
+      windup = -1; airborne = true; airPounce = true;
+      vy = 3.6;
+      airVel.set(Math.sin(heading), Math.cos(heading)).multiplyScalar(6.5);
+    }
+  }
+  if (airborne && grid) {
+    const p = cat.root.position;
+    // a little air control in a jump; a pounce is committed
+    if (!airPounce && mag > 0.08) {
+      const fx = -Math.sin(camYaw), fz = -Math.cos(camYaw);
+      airVel.x += (fx * -iz + -fz * ix) * dt * 4;
+      airVel.y += (fz * -iz + fx * ix) * dt * 4;
+    }
+    // fixed 1/120 s sub-steps: the same arc at 60 fps or on a slow phone
+    const ox = p.x, oz = p.z;
+    let left = dt;
+    while (left > 1e-6 && airborne) {
+      const h = Math.min(1 / 120, left);
+      left -= h;
+      vy -= GRAVITY * h;
+      catY += vy * h;
+      const nx = p.x + airVel.x * h, nz = p.z + airVel.y * h;
+      if (!grid.blocked(nx, nz, 0.45)) { p.x = nx; p.z = nz; } else airVel.set(0, 0);
+      if (catY <= 0) {
+        catY = 0; vy = 0; airborne = false;
+        landT = airPounce ? 1 : 0.7;
+        justLanded = landT;
+        airPounce = false;
+      }
+    }
+    moved = Math.hypot(p.x - ox, p.z - oz) / Math.max(dt, 1e-4);
+  }
+  landT = Math.max(0, landT - dt * 2.5);
+  if (!airborne && windup < 0 && mag > 0.08 && grid) {
     // camera-relative: forward is away from the camera
     const fwdX = -Math.sin(camYaw), fwdZ = -Math.cos(camYaw);
     const rgtX = -fwdZ, rgtZ = fwdX;
@@ -477,18 +567,40 @@ function tick() {
       else break;
     }
     moved = Math.hypot(p.x - ox, p.z - oz) / dt;
+    lastVel.set(p.x - ox, p.z - oz).divideScalar(dt);
   }
   cat.root.rotation.y = heading;
-  cat.update(dt, moved);
-  town?.update(dt, cat.root.position, moved);
+  cat.root.position.y = catY;
+  cat.update(dt, moved, { crouch: stalking && !airborne, windup: windup >= 0, airborne, pounce: airPounce, vy, landing: landT });
+  // pigeons read a leaping cat as a fast one
+  town?.update(dt, cat.root.position, airborne || windup >= 0 ? Math.max(moved, 6) : moved);
+  atmos.update(dt, camera, cat.root.position);
+  sound.update(atmos.time, atmos.rainAmt);
+  if (town) {
+    const f = town.stats.flying();
+    if (f > lastFlying) sound.flutter(f - lastFlying);
+    lastFlying = f;
+  }
+  if (justLanded) { sound.thump(justLanded); justLanded = 0; }
 
   // camera follows behind, gently
   const p = cat.root.position;
-  camTarget.lerp(new THREE.Vector3(p.x, 0.6, p.z), Math.min(1, dt * 8));
-  const cd = camDist * Math.cos(camPitch);
+  camTarget.lerp(new THREE.Vector3(p.x, 0.6 + catY * 0.5, p.z), Math.min(1, dt * 8));
+  // camera collision: march from the cat towards the camera and stop just before a wall or building
+  let allowed = camDist;
+  if (grid) {
+    const cx = Math.sin(camYaw) * Math.cos(camPitch), cz = Math.cos(camYaw) * Math.cos(camPitch), cy = Math.sin(camPitch);
+    for (let d = 0.6; d <= camDist; d += 0.25) {
+      const y = camTarget.y + cy * d + 0.4;
+      // walls are 5.2 m, buildings at least 3 m: above that the camera can pass over
+      if (y < 5.4 && grid.solid(camTarget.x + cx * d, camTarget.z + cz * d)) { allowed = Math.max(0.8, d - 0.45); break; }
+    }
+  }
+  camDistNow += (allowed - camDistNow) * Math.min(1, dt * (allowed < camDistNow ? 18 : 4)); // snap in fast, ease back out
+  const cd = camDistNow * Math.cos(camPitch);
   camera.position.set(
     camTarget.x + Math.sin(camYaw) * cd,
-    camTarget.y + Math.sin(camPitch) * camDist + 0.4,
+    camTarget.y + Math.sin(camPitch) * camDistNow + 0.4,
     camTarget.z + Math.cos(camYaw) * cd
   );
   camera.lookAt(camTarget.x, camTarget.y + 0.3, camTarget.z);
@@ -496,7 +608,7 @@ function tick() {
   // sun & shadow box follow the player
   sun.position.set(p.x + sunDir.x * 200, sunDir.y * 200, p.z + sunDir.z * 200);
   sun.target.position.set(p.x, 0, p.z);
-  dust.update(dt, p, heading, moved);
+  dust.update(dt, p, heading, landT > 0.9 ? 9 : airborne ? 0 : moved); // puff of dust on landing
 
   // kiosks
   nearKiosk = null;
@@ -535,7 +647,7 @@ function tick() {
   if (fpsT > 1) { fps = Math.round(frames / fpsT); frames = 0; fpsT = 0; }
   if (DEBUG) {
     const w = window as unknown as Record<string, unknown>;
-    w.__city = { fps, pos: [p.x, p.z], counts: city?.counts, near: nearKiosk?.label ?? null, heading, camYaw, dt, simTime, speed: moved, autoLowered };
+    w.__city = { fps, pos: [p.x, p.z], counts: city?.counts, near: nearKiosk?.label ?? null, heading, camYaw, dt, simTime, speed: moved, autoLowered, catY, airborne, airPounce, windup, stalking };
     w.__cityBlocked = (x: number, z: number) => grid?.blocked(x, z, 0.45);
     w.__cityTeleport = (x: number, z: number) => { p.x = x; p.z = z; camTarget.set(x, 0.6, z); };
     w.__cityCam = (yaw: number, pitch: number, dist: number) => { camYaw = yaw; camPitch = pitch; camDist = dist; };
@@ -589,7 +701,14 @@ async function start() {
   // gate plaza, shop fronts, power poles + cables, pigeons
   town = dressTown(data, city, grid, quality === 'high', photo, new THREE.Vector2(spawn.x, spawn.y));
   scene.add(town.group);
-  if (DEBUG) (window as unknown as Record<string, unknown>).__cityTown = { ...town.stats, plaza: town.plaza };
+  atmos.setTown(town, [city.group, town.group]);
+  if (DEBUG) {
+    const w = window as unknown as Record<string, unknown>;
+    w.__cityTown = { ...town.stats, plaza: town.plaza };
+    w.__citySetTime = (t: TimeOfDay) => atmos.setTime(t);
+    w.__citySetRain = (on: boolean) => { atmos.rain = on; };
+    w.__cityAtmos = () => ({ time: atmos.time, rain: atmos.rain, rainAmt: atmos.rainAmt, wet: atmos.wet });
+  }
 
   // trees (kept clear of the spawn point, the game tables and the open plaza)
   const spots = treeSpots(data, grid, [[spawn.x, spawn.y, 13], ...(town.plaza ? [town.plaza] : [])]);
@@ -608,7 +727,8 @@ async function start() {
     // fog takes the sky's own horizon colour so distant streets melt into it
     (scene.fog as THREE.Fog).color.copy(hdri.horizon).multiplyScalar(scene.backgroundIntensity);
     if (DEBUG) (window as unknown as Record<string, unknown>).__citySky = { sun: sunDir.toArray(), horizon: hdri.horizon.toArray() };
-  }).then((ok) => {
+    atmos.setHdri(scene.background as THREE.Texture, scene.environment as THREE.Texture, sunDir, (scene.fog as THREE.Fog).color.clone());
+  }, (sharp) => atmos.setHdriBg(sharp)).then((ok) => {
     if (DEBUG) (window as unknown as Record<string, unknown>).__cityHdri = ok;
   });
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityPhoto = { photo: !!photo, trees: spots.length };
