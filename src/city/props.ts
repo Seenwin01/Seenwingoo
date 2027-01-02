@@ -52,7 +52,8 @@ export function buildProps(town: Town, grid: CollisionGrid, centre: THREE.Vector
   /** soft contact shadows: x, z, y, width, length, yaw */
   const blobs: Array<[number, number, number, number, number, number]> = [];
   const taken: Array<[number, number]> = [];
-  const free = (x: number, z: number, r: number) => !taken.some(([tx, tz]) => Math.hypot(tx - x, tz - z) < r) && !avoid(x, z) && !grid.blocked(x, z, 0.2);
+  // nothing stands on the carriageway: every item keeps at least 0.4 m behind the kerb line
+  const free = (x: number, z: number, r: number) => !taken.some(([tx, tz]) => Math.hypot(tx - x, tz - z) < r) && !avoid(x, z) && !grid.blocked(x, z, 0.2) && grid.offRoad(x, z, 0.4);
   const fronts = town.shopFronts.filter((f) => Math.hypot(f.x - centre.x, f.z - centre.y) < 170).sort((a, b) => Math.hypot(a.x - centre.x, a.z - centre.y) - Math.hypot(b.x - centre.x, b.z - centre.y));
 
   const buckets = new Map<string, { mat: THREE.Material; geos: THREE.BufferGeometry[] }>();
@@ -84,7 +85,8 @@ export function buildProps(town: Town, grid: CollisionGrid, centre: THREE.Vector
     for (let k = 0; k < n && bikes < maxBikes; k++) {
       const off = (k - (n - 1) / 2) * 0.85;
       const x = f.x + ax * off + f.nx * 0.2, z = f.z + az * off + f.nz * 0.2;
-      if (!free(x, z, 0.6)) continue;
+      // the bike is ~2 m long, nose to the shop: its back wheel must be off the road too
+      if (!free(x, z, 0.6) || !grid.offRoad(x + f.nx * 1.9, z + f.nz * 1.9, 0.3)) continue;
       const m = buildModel('scooter', 7000 + bikes * 13, false);
       // nose towards the shop, a little askew
       m.group.position.set(x, ground(x, z), z);
@@ -108,6 +110,8 @@ export function buildProps(town: Town, grid: CollisionGrid, centre: THREE.Vector
     const ax = -f.nz, az = f.nx;
     const cx = f.x + f.nx * 0.3, cz = f.z + f.nz * 0.3;
     if (!free(cx, cz, 4) || !free(cx + ax * 2, cz + az * 2, 1) || !free(cx - ax * 2, cz - az * 2, 1)) continue;
+    // the tables with stools reach ~1.3 m out from the front
+    if ([0.6, 2.4, -1.8].some((t) => !grid.offRoad(cx + ax * t + f.nx * 1.3, cz + az * t + f.nz * 1.3, 0.3))) continue;
     const yaw = Math.atan2(f.nx, f.nz);
     const gy = ground(cx, cz);
     // pushcart: steel body, glass case, wheels, parasol

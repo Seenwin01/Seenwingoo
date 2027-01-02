@@ -407,12 +407,20 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
         wallQuad(facadeMb, p0, p1, nrm, 0.06, Math.min(2.75, f.h - 0.3), 0.03, tileUV(gTile));
         if (gTile !== 0 || rnd(seed + b * 29) < 0.5) {
           const mid = p0.clone().lerp(p1, 0.5).addScaledVector(nrm, 1.3);
+          // the pavement spot in front of the shop must be off the carriageway, or nothing is placed there
+          if (grid.offRoad(mid.x, mid.z, 0.4))
           shopFronts.push({ x: mid.x, z: mid.z, nx: nrm.x, nz: nrm.z, w: s1 - s0, tile: gTile });
         }
         // canvas awning on ~60 % of bays + shop sign above it
-        if (rnd(seed + b * 5) < 0.6 && f.h > 3.2) {
+        // the awning stops 0.3 m short of the kerb line (it never hangs over the carriageway)
+        let reach = 1.15;
+        for (const t of [0, 0.5, 1]) {
+          const px = p0.x + (p1.x - p0.x) * t, pz = p0.z + (p1.z - p0.z) * t;
+          for (let d = 0.2; d <= reach; d += 0.1) if (!grid.offRoad(px + nrm.x * d, pz + nrm.z * d, 0.3)) { reach = d - 0.1; break; }
+        }
+        if (rnd(seed + b * 5) < 0.6 && f.h > 3.2 && reach >= 0.5) {
           const a0 = p0.clone().addScaledVector(nrm, 0.03), a1 = p1.clone().addScaledVector(nrm, 0.03);
-          const o0 = a0.clone().addScaledVector(nrm, 1.15), o1 = a1.clone().addScaledVector(nrm, 1.15);
+          const o0 = a0.clone().addScaledVector(nrm, reach), o1 = a1.clone().addScaledVector(nrm, reach);
           const slope = V(nrm.x, 0.35, nrm.z).normalize();
           const top = 2.95, low = 2.55;
           awnMb.quad(V(a0.x, top, a0.z), V(a1.x, top, a1.z), V(o1.x, low, o1.z), V(o0.x, low, o0.z), slope, awnCol, [[0, 1], [1, 1], [1, 0], [0, 0]]);
@@ -606,6 +614,7 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
   // ---- pigeons ----------------------------------------------------------------
   const flock = makePigeons(plazaRect, grid, high);
   if (flock) {
+    flock.group.name = 'นกพิราบ (moving)';
     group.add(flock.group);
     updaters.push(flock.update);
   }

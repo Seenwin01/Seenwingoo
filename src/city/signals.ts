@@ -26,7 +26,7 @@ export class Signals {
   private js: Junction[] = [];
   private t = 0;
 
-  constructor(data: CityData, centre: THREE.Vector2, max = 4) {
+  constructor(data: CityData, centre: THREE.Vector2, max = 4, offRoad: (x: number, z: number) => boolean = () => true) {
     // vertices of car roads, bucketed
     const cell = 6;
     const buckets = new Map<string, Array<{ x: number; z: number; ri: number; k: number; w: number; i: number }>>();
@@ -119,6 +119,15 @@ export class Signals {
         // left side of traffic heading into the junction (direction −d): left = (−dz, dx) rotated… (dz·-1, -dx·-1)
         const lx = -dz, lz = dx;
         base.x += lx * (c.w / 2 + 0.6); base.z += lz * (c.w / 2 + 0.6);
+        // the pole stands on the pavement: step it further out (sideways, then back along the arm) until it is off
+        // every carriageway; a corner with no pavement gets no pole rather than one in the lane
+        let placed = offRoad(base.x, base.z);
+        for (let k = 1; k <= 12 && !placed; k++) {
+          const side = (k % 4) * 0.5, back = Math.floor(k / 4) * 1.2;
+          const tx = base.x + lx * side + dx * back, tz = base.z + lz * side + dz * back;
+          if (offRoad(tx, tz)) { base.set(tx, 0, tz); placed = true; }
+        }
+        if (!placed) continue;
         const pole = new THREE.Group();
         pole.position.copy(base);
         pole.rotation.y = ang; // head faces outward along the arm, towards oncoming traffic

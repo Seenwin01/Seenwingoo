@@ -594,6 +594,27 @@ export class CollisionGrid {
     }
   }
 
+  /** roads cars drive on (not footways): for keeping street furniture off the carriageway */
+  private carSegs: Array<[number, number, number, number, number]> = [];
+  private carCells = new Map<string, number[]>();
+  /**
+   * How far a point is inside the carriageway, in metres (positive = on the road, negative = that far outside
+   * the kerb line). Only looks ~2.5 m beyond the kerb; further away returns -Infinity.
+   */
+  intoRoad(x: number, z: number): number {
+    const list = this.carCells.get(Math.floor(x / this.cell) + ',' + Math.floor(z / this.cell));
+    if (!list) return -Infinity;
+    let best = -Infinity;
+    for (const i of list) {
+      const [ax, az, bx, bz, hw] = this.carSegs[i];
+      const d = hw - distToSeg(x, z, ax, az, bx, bz);
+      if (d > best) best = d;
+    }
+    return best;
+  }
+  /** at least `r` metres outside every carriageway */
+  offRoad(x: number, z: number, r = 0.25): boolean { return this.intoRoad(x, z) < -r; }
+
   /** On a road surface (incl. bridges over water)? */
   onRoad(x: number, z: number): boolean {
     const list = this.roadCells.get(Math.floor(x / this.cell) + ',' + Math.floor(z / this.cell));
@@ -622,6 +643,9 @@ export class CollisionGrid {
 
   constructor(private city: BuiltCity, private cell = 10) {
     this.indexSegments(city.roads.map(([l, w]) => [l, w] as [number[], number]), this.roadSegs, this.roadCells);
+    // pad the car-road cells wider so intoRoad() can see 2.5 m past the kerb
+    this.indexSegments(city.roads.filter(([, , k]) => k !== 2).map(([l, w]) => [l, w + 3] as [number[], number]), this.carSegs, this.carCells);
+    for (const sg of this.carSegs) sg[4] -= 1.5;
     this.indexSegments(city.waterways, this.wwSegs, this.wwCells);
     city.footprints.forEach((f, i) => {
       for (let cx = Math.floor(f.minX / cell); cx <= Math.floor(f.maxX / cell); cx++)
