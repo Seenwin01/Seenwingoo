@@ -265,6 +265,7 @@ function textSprite(text: string, opts: { size?: number; bg?: string; fg?: strin
   tex.anisotropy = 4;
   // UI-like labels keep their exact colours: no tone mapping, no fog
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthWrite: false, fog: false, toneMapped: false }));
+  sp.userData.text = text.replace(/^[^\p{L}\p{N}]+/u, '');
   sp.scale.set((c.width / c.height) * 0.9, 0.9, 1);
   sp.renderOrder = 10;
   return sp;
@@ -362,9 +363,50 @@ canvas.addEventListener('pointermove', (e) => {
   camYaw -= dx * 0.006;
   camPitch = Math.max(0.05, Math.min(1.25, camPitch + dy * 0.004));
 });
+let tapStart: { x: number; y: number; t: number } | null = null;
+canvas.addEventListener('pointerdown', (e) => { tapStart = { x: e.clientX, y: e.clientY, t: e.timeStamp }; });
 const endDrag = (e: PointerEvent) => {
   if (dragging?.id === e.pointerId) dragging = null;
+  // a short tap without dragging: did it land on a place label?
+  if (e.type === 'pointerup' && tapStart && Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) < 8 && e.timeStamp - tapStart.t < 450) {
+    const r = canvas.getBoundingClientRect();
+    tapLabel(e.clientX - r.left, e.clientY - r.top);
+  }
+  tapStart = null;
 };
+/** the label under a screen point (the nearest one wins); used for taps and the hover cursor */
+function labelAt(x: number, y: number) {
+  let best: (typeof labels)[number] | null = null, bd = Infinity;
+  for (const l of labels) {
+    if (!l.rect || !l.sprite.visible) continue;
+    const [a0, b0, a1, b1] = l.rect;
+    if (x < a0 || x > a1 || y < b0 || y > b1) continue;
+    const d = l.pos.distanceTo(camera.position);
+    if (d < bd) { bd = d; best = l; }
+  }
+  return best;
+}
+function tapLabel(x: number, y: number) {
+  const l = labelAt(x, y);
+  if (!l) return;
+  const p = cat.root.position;
+  const name = String(l.sprite.userData.text ?? '').trim();
+  // a job / service point under the label (the board, the red-truck stop, the rooms office…)
+  const spot = jobs?.spots.find((sp) => Math.hypot(sp.x - l.pos.x, sp.z - l.pos.z) < 6) ?? null;
+  const dist = Math.hypot(l.pos.x - p.x, l.pos.z - p.z);
+  if (spot && Math.hypot(spot.x - p.x, spot.z - p.z) < 30) { sound.start(); spot.act(); return; }
+  // otherwise say where it is, relative to where the camera looks
+  const ang = Math.atan2(l.pos.x - p.x, l.pos.z - p.z), look = Math.atan2(-Math.sin(camYaw), -Math.cos(camYaw));
+  const rel = Math.atan2(Math.sin(ang - look), Math.cos(ang - look));
+  const arrow = Math.abs(rel) < 0.4 ? '⬆️ ตรงไป' : Math.abs(rel) > 2.7 ? '⬇️ ข้างหลัง' : rel > 0 ? '⬅️ ทางซ้าย' : '➡️ ทางขวา';
+  const msg = `📍 <b>${name || 'ที่นี่'}</b> อยู่ห่าง ${Math.round(dist)} ม. ${arrow}${spot ? '<br>เดินเข้าไปใกล้ ๆ แล้วแตะป้ายอีกครั้ง' : ''}`;
+  if (jobs) jobs.toast(msg, 2.6); else bizUi?.toast(msg, 2.6);
+}
+canvas.addEventListener('pointermove', (e) => {
+  if (dragging || e.pointerType !== 'mouse') return;
+  const r = canvas.getBoundingClientRect();
+  canvas.style.cursor = labelAt(e.clientX - r.left, e.clientY - r.top) ? 'pointer' : '';
+});
 canvas.addEventListener('pointerup', endDrag);
 canvas.addEventListener('pointercancel', endDrag);
 canvas.addEventListener('wheel', (e) => {
@@ -484,7 +526,8 @@ function teleport(x: number, z: number, h: number) {
 let city: BuiltCity | null = null;
 let grid: CollisionGrid | null = null;
 let data: CityData | null = null;
-const labels: Array<{ sprite: THREE.Sprite; pos: THREE.Vector3 }> = [];
+const labels: Array<{ sprite: THREE.Sprite; pos: THREE.Vector3; rect?: [number, number, number, number] | null }> = [];
+let uiRects: Array<[number, number, number, number]> = [], uiRectsAt = -1e9;
 let nearKiosk: Kiosk | null = null;
 
 function tryEnter() {
@@ -497,6 +540,24 @@ function tryEnter() {
   else if (nearPlot && bizUi) bizUi.openPlot(nearPlot);
 }
 $('enterBtn').addEventListener('click', tryEnter);
+
+// the district title can wrap to two lines (e.g. Kad Luang): keep the business / market boxes stacked below it
+// instead of at a fixed height where the title covers them
+function stackHud() {
+  const t = document.getElementById('title');
+  if (!t) return;
+  let y = t.getBoundingClientRect().bottom + 6;
+  for (const id of ['bizHud', 'marketHud']) {
+    const el = document.getElementById(id);
+    if (!el || getComputedStyle(el).display === 'none') continue;
+    const top = Math.round(y) + 'px';
+    if (el.style.top !== top) el.style.top = top;
+    const h = el.getBoundingClientRect().height;
+    if (h > 0) y += h + 6;
+  }
+}
+window.addEventListener('resize', stackHud);
+setInterval(stackHud, 400);
 
 /** Find the closest walkable spot to (x, z), searching outward in rings. */
 function findFree(x: number, z: number): THREE.Vector2 {
@@ -920,13 +981,40 @@ function tick() {
     prompt.style.display = 'block';
   } else prompt.style.display = 'none';
 
-  // place-name labels: show only nearby ones
-  for (const l of labels) {
-    const d = Math.hypot(l.pos.x - p.x, l.pos.z - p.z);
-    l.sprite.visible = d < 110;
-    const s = Math.max(1.6, d * 0.06);
-    const ratio = l.sprite.userData.ratio as number;
-    l.sprite.scale.set(ratio * s, s, 1);
+  // place-name labels: show only nearby ones, and never on top of each other — nearest first, a label that would
+  // overlap one already shown waits until the camera or the cat moves (so every shown label can be tapped)
+  {
+    const W = canvas.clientWidth, H = canvas.clientHeight;
+    const pxPerUnit = H / (2 * Math.tan((camera.fov * Math.PI) / 360));
+    // on-screen UI (toolbar, title, minimap, boxes, joystick) counts as taken space: a label behind a button
+    // could be neither read nor tapped
+    const nowMs = performance.now();
+    if (nowMs - uiRectsAt > 500) {
+      uiRectsAt = nowMs;
+      const cr = canvas.getBoundingClientRect();
+      uiRects = [...document.querySelectorAll<HTMLElement>('.panel, .btn, #mini, #minimap, #joy, #prompt')]
+        .filter((e) => e.offsetWidth > 0 && getComputedStyle(e).visibility !== 'hidden')
+        .map((e) => { const b = e.getBoundingClientRect(); return [b.left - cr.left, b.top - cr.top, b.right - cr.left, b.bottom - cr.top] as [number, number, number, number]; })
+        .filter(([a0, b0, a1, b1]) => a1 - a0 < W * 0.9 || b1 - b0 < H * 0.5);
+    }
+    const shown: Array<[number, number, number, number]> = [...uiRects];
+    const order = labels.map((l) => ({ l, d: l.pos.distanceTo(camera.position) })).sort((a, b) => a.d - b.d);
+    for (const { l, d } of order) {
+      l.rect = null;
+      const dc = Math.hypot(l.pos.x - p.x, l.pos.z - p.z);
+      const s = Math.max(1.6, dc * 0.06);
+      const ratio = l.sprite.userData.ratio as number;
+      l.sprite.scale.set(ratio * s, s, 1);
+      if (dc >= 110 || shown.length - uiRects.length >= 9) { l.sprite.visible = false; continue; }
+      const q = l.pos.clone().project(camera);
+      if (q.z > 1 || q.z < -1) { l.sprite.visible = false; continue; }
+      const cx = (q.x * 0.5 + 0.5) * W, cy = (-q.y * 0.5 + 0.5) * H;
+      const hh = (s * pxPerUnit) / Math.max(0.1, d) / 2, hw = hh * ratio;
+      const r: [number, number, number, number] = [cx - hw - 3, cy - hh - 3, cx + hw + 3, cy + hh + 3];
+      const clash = shown.some(([a0, b0, a1, b1]) => r[0] < a1 && r[2] > a0 && r[1] < b1 && r[3] > b0);
+      l.sprite.visible = !clash;
+      if (!clash) { shown.push(r); l.rect = r; }
+    }
   }
 
   drawMini(p.x, p.z, heading);
@@ -1084,6 +1172,7 @@ function tick() {
       res.catInBuilding = inB(p.x, p.z);
       return res;
     };
+    w.__cityLabels = () => labels.map((l) => ({ t: String(l.sprite.userData.text ?? ''), vis: l.sprite.visible, r: l.rect }));
     w.__citySolid = (x: number, z: number, r: number) => ({ grid: !!grid?.blocked(x, z, r), crowd: !!crowd?.hit(x, z, r), traffic: !!traffic?.hit(x, z, r), market: !!market?.hit(x, z, r), dogs: !!dogs?.hit(x, z, r), temple: templeHit(x, z, r), props: !!props?.hit(x, z, r), business: !!business?.hit(x, z, r), park: !!park?.hit(x, z, r), games: !!games?.hit(x, z, r), jobs: !!jobs?.hit(x, z, r), kits: kits.some((k) => k.hit(x, z, r)) });
     w.__cityTeleport = (x: number, z: number) => { p.x = x; p.z = z; camTarget.set(x, 0.6, z); camSnap = true; };
     w.__cityCam = (yaw: number, pitch: number, dist: number) => { camYaw = yaw; camPitch = pitch; camDist = dist; camSnap = true; };
