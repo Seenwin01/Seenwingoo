@@ -180,6 +180,7 @@ export class Jobs {
       else this.mission?.click?.(b.dataset.a!, b.dataset.id ?? '');
     });
     this.hudEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.group.name = this.group.name || 'อาชีพ (jobs)';
     host.scene.add(this.group);
     this.mark = beacon('#4fd16b');
     this.group.add(this.mark);

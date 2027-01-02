@@ -125,7 +125,7 @@ export function installJobs2(j: Jobs) {
   let stop: THREE.Vector2 | null = null, stopDir = new THREE.Vector2(1, 0);
   for (let r = 10; r < 60 && !stop; r += 3) for (let a = 0; a < 20 && !stop; a++) {
     const x = h.spawn.x + Math.cos(a * 0.314 + 2) * r, z = h.spawn.y + Math.sin(a * 0.314 + 2) * r;
-    if (!j.clear(x, z, 1.0) || h.grid.onRoad(x, z)) continue;
+    if (!j.clear(x, z, 1.0) || h.grid.onRoad(x, z) || !h.grid.offRoad(x, z, 0.5)) continue;
     for (let k = 0; k < 8; k++) {
       const dx = Math.cos((k / 8) * Math.PI * 2), dz = Math.sin((k / 8) * Math.PI * 2);
       if (h.grid.onRoad(x + dx * 3.5, z + dz * 3.5) && !h.grid.blocked(x + dx * 3.5, z + dz * 3.5, 1.2)) { stop = new THREE.Vector2(x, z); stopDir = new THREE.Vector2(dx, dz); break; }
@@ -149,7 +149,11 @@ export function installJobs2(j: Jobs) {
     j.group.add(g);
     // a parked red truck waiting at the kerb
     const truck = buildModel('songthaew', 11, true).group;
-    const tp = s.clone().addScaledVector(stopDir, 4.2);
+    // parked in the kerb lane: its near side 0.3 m from the kerb line, not out in the traffic lane
+    let kerb = 0.5;
+    while (kerb < 6 && h.grid.intoRoad(s.x + stopDir.x * kerb, s.y + stopDir.y * kerb) < 0) kerb += 0.1;
+    const tp = s.clone().addScaledVector(stopDir, kerb + 1.1);
+    truck.name = 'รถจอดริมถนน (parked)';
     truck.position.set(tp.x, h.ground(tp.x, tp.y), tp.y);
     truck.rotation.y = Math.atan2(stopDir.y, -stopDir.x);
     j.group.add(truck);

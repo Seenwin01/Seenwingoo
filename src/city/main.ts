@@ -226,8 +226,12 @@ async function loadCity(): Promise<CityData> {
   // …and roads whose edge runs under a building: slide them clear / narrow them to the gap
   const fit = raw ? { shifted: 0, narrowed: 0 } : fitRoadsBetweenBuildings(city);
   // a second pass catches roads that the first pass moved next to another building
-  const fit2 = raw ? { shifted: 0, narrowed: 0 } : fitRoadsBetweenBuildings(city);
-  fit.shifted += fit2.shifted; fit.narrowed += fit2.narrowed;
+  // further passes catch roads that an earlier pass moved next to another building (stops when nothing changes)
+  for (let pass = 0; pass < 3 && !raw; pass++) {
+    const f2 = fitRoadsBetweenBuildings(city);
+    fit.shifted += f2.shifted; fit.narrowed += f2.narrowed;
+    if (!f2.shifted && !f2.narrowed) break;
+  }
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityRoadCut = { cut: Math.round(cut), ...fit, overlapBefore: Math.round(before), overlapAfter: Math.round(roadBuildingOverlap(city)) };
   return city;
 }
@@ -960,6 +964,91 @@ function tick() {
       }
       return best;
     };
+    // objects standing on the carriageway (where cars drive): every mesh vertex / instance 0.3–2.5 m above a
+    // vehicle road (OSM kind ≠ footway), grouped by the module that placed it. Moving things are skipped.
+    w.__cityRoadAudit = (margin = 0.3, minDepth = 0.01) => {
+      if (!data) return null;
+      const CELL = 16, cells = new Map<string, number[][]>();
+      for (const [line, wd, k] of data.r) {
+        if (k === 2) continue;
+        const hw = wd / 2 - margin;
+        if (hw <= 0.2) continue;
+        for (let i = 0; i < line.length - 2; i += 2) {
+          const seg = [line[i], line[i + 1], line[i + 2], line[i + 3], hw];
+          const x0 = Math.min(seg[0], seg[2]) - hw, x1 = Math.max(seg[0], seg[2]) + hw, z0 = Math.min(seg[1], seg[3]) - hw, z1 = Math.max(seg[1], seg[3]) + hw;
+          for (let cx = Math.floor(x0 / CELL); cx <= Math.floor(x1 / CELL); cx++) for (let cz = Math.floor(z0 / CELL); cz <= Math.floor(z1 / CELL); cz++) {
+            const key = cx + ',' + cz; const l = cells.get(key); if (l) l.push(seg); else cells.set(key, [seg]);
+          }
+        }
+      }
+      // how far inside the carriageway (metres past the kerb line + margin); 0 = not on it
+      const onCarriage = (x: number, z: number) => {
+        const l = cells.get(Math.floor(x / CELL) + ',' + Math.floor(z / CELL));
+        if (!l) return 0;
+        let best = 0;
+        for (const [ax, az, bx, bz, hw] of l) {
+          const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1e-9;
+          const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L2));
+          const d = hw - Math.hypot(ax + dx * t - x, az + dz * t - z);
+          if (d > best) best = d;
+        }
+        return best;
+      };
+      const SKIP = /คนเดิน|รถวิ่ง|หมา|crowd|traffic|dogs|BatchedRenderer/;
+      const out: Record<string, { n: number; deep: number; at: Array<[number, number, number]>; parts: Record<string, number> }> = {};
+      const v = new THREE.Vector3(), m4 = new THREE.Matrix4(), box = new THREE.Box3();
+      scene.updateMatrixWorld(true);
+      for (const top of scene.children) {
+        const label = top.name || top.type;
+        if (SKIP.test(label) || top === cat.root) continue;
+        // the sky dome, clouds and star field: huge spheres whose rim touches the ground far away
+        const tg = (top as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+        if (!top.name && tg) { if (!tg.boundingSphere) tg.computeBoundingSphere(); if ((tg.boundingSphere?.radius ?? 0) > 50) continue; }
+        top.traverse((o) => {
+          const mesh = o as THREE.Mesh;
+          if (!mesh.isMesh || !mesh.visible) return;
+          // animals and other things that walk about (pigeons) may cross the road
+          for (let q: THREE.Object3D | null = mesh; q && q !== top; q = q.parent) if (/moving/.test(q.name)) return;
+          const g = mesh.geometry as THREE.BufferGeometry, pos = g.getAttribute('position');
+          if (!pos) return;
+          const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
+          let chain = ''; for (let q: THREE.Object3D | null = mesh; q && q !== top; q = q.parent) if (q.name) { chain = q.name; break; }
+          const part = (chain || mat?.name || g.type) + (mat?.color ? '#' + mat.color.getHexString() : '');
+          // a vehicle parked at the kerb may use the kerb lane (a car is ~2 m wide)
+          let parked = false; for (let q: THREE.Object3D | null = mesh; q && q !== top; q = q.parent) if (/parked/.test(q.name)) parked = true;
+          const hit = (x: number, z: number, d: number) => {
+            if (d < minDepth || (parked && d <= 2.9)) return;
+            const r = (out[label] ??= { n: 0, deep: 0, at: [], parts: {} });
+            r.n++; r.parts[part] = (r.parts[part] ?? 0) + 1; r.deep = Math.max(r.deep, Math.round(d * 10) / 10);
+            if (r.at.length < 12 && !r.at.some(([a, b]) => Math.hypot(a - x, b - z) < 6)) r.at.push([Math.round(x), Math.round(z), Math.round(d * 10) / 10]);
+          };
+          const im = mesh as THREE.InstancedMesh;
+          if (im.isInstancedMesh) {
+            if (!g.boundingBox) g.computeBoundingBox();
+            for (let i = 0; i < im.count; i++) {
+              im.getMatrixAt(i, m4); m4.premultiply(im.matrixWorld);
+              box.copy(g.boundingBox!).applyMatrix4(m4);
+              if (box.max.y < 0.3 || box.min.y > 2.5) continue;
+              const cx = (box.min.x + box.max.x) / 2, cz = (box.min.z + box.max.z) / 2;
+              hit(cx, cz, onCarriage(cx, cz));
+            }
+            return;
+          }
+          // plain / merged meshes: test the raised vertices themselves (one sample per ~0.5 m)
+          const step = Math.max(1, Math.floor(pos.count / 400000));
+          const seen = new Set<string>();
+          for (let i = 0; i < pos.count; i += step) {
+            v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+            if (v.y < 0.3 || v.y > 2.5) continue;
+            const k = Math.round(v.x * 2) + ',' + Math.round(v.z * 2);
+            if (seen.has(k)) continue;
+            seen.add(k);
+            hit(v.x, v.z, onCarriage(v.x, v.z));
+          }
+        });
+      }
+      return out;
+    };
     w.__cityAudit = async (secs = 8) => {
       if (!data || !grid) return null;
       const inB = buildingTest(data);
@@ -1035,11 +1124,11 @@ async function start() {
 
   city = buildCity(data, quality, photo);
   mark('city');
-  scene.add(city.group);
+  city.group.name = 'อาคาร/ถนน (city)'; scene.add(city.group);
   grid = new CollisionGrid(city);
   // Lanna viharns (and chedis) on the real temple footprints
   const temples = buildTemples(city, grid, quality === 'high');
-  scene.add(temples.group);
+  temples.group.name = 'วัด (temples)'; scene.add(temples.group);
   templeHit = temples.hit;
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityTemples = { temples: temples.count, chedis: temples.chedis, list: city.temples.map((t) => [Math.round(t.cx), Math.round(t.cz), Math.round(t.L), Math.round(t.W)]) };
   $('placeName').textContent = data.name;
@@ -1060,7 +1149,7 @@ async function start() {
   mark('town');
   // lane markings, zebra crossings, kerbs, pavements, manholes
   const streets = buildStreetDetails(data, grid, town, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high');
-  scene.add(streets.group);
+  streets.group.name = 'รายละเอียดถนน (streets)'; scene.add(streets.group);
   groundAt = streets.ground;
   setPuddles = streets.setWet;
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityStreets = { ...streets.stats, ground: streets.ground };
@@ -1069,7 +1158,7 @@ async function start() {
   park = buildPark(grid, streets.ground, (x, z) => !!town?.inPlaza(x, z), new THREE.Vector2(spawn.x, spawn.y), town.plaza, quality === 'high');
   if (park) {
     const pk = park;
-    scene.add(pk.group);
+    pk.group.name = 'สวน (park)'; scene.add(pk.group);
     groundAt = (x, z) => pk.ground(x, z) ?? streets.ground(x, z);
     pk.onKick = (k) => sound.kick(k);
     pk.onGoal = (n, gx, gz) => { fx.goal(gx, 0.4, gz); sound.fanfare(); const paid = games?.rewardGoal(gx, gz); bizUi?.toast(`⚽ เข้าประตู! (${n} ลูก)${paid ? ' +20 🪙' : ''}`, 2); };
@@ -1086,14 +1175,14 @@ async function start() {
     const k = findFree(spawn.x + Math.cos(ang) * 7, spawn.y + Math.sin(ang) * 7);
     addKiosk(k.x, k.y, label, color);
   });
-  scene.add(town.group);
+  town.group.name = 'หน้าร้าน/ตึกแถว (town)'; scene.add(town.group);
   atmos.setTown(town, [city.group, town.group]);
   // people on the pavements
   // Sunday walking street: stalls along Ratchadamnoen Road and in the gate plaza, road closed to cars
   if (MARKET_ON) {
     market = buildMarket(data, grid, town, quality === 'high', [[spawn.x, spawn.y, 4], ...kiosks.map((k) => [k.pos.x, k.pos.z, 3] as [number, number, number])]);
     if (market) {
-      scene.add(market.group);
+      market.group.name = 'ตลาด (market)'; scene.add(market.group);
       marketUi = new MarketUI(market, sound, uiScene);
       document.body.classList.add('market');
       $('subTitle').textContent = 'ถนนคนเดินวันอาทิตย์ · เดินดูร้าน กด E ซื้อของ สะสมตรา 5 ร้าน';
@@ -1108,12 +1197,12 @@ async function start() {
   dogs = new Dogs(grid, town, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high' ? 6 : 4,
     (x, z) => !!market?.hit(x, z, 1.2) || kiosks.some((k) => Math.hypot(k.pos.x - x, k.pos.z - z) < 4) || Math.hypot(spawn.x - x, spawn.y - z) < 6, streets.ground);
   dogs.onBark = (dist, x, z) => sound.bark(dist, panOf(x, z));
-  scene.add(dogs.group);
+  dogs.group.name = 'หมา (dogs)'; scene.add(dogs.group);
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityDogs = () => dogs?.stats();
   // parked motorbikes, a street-food corner, bins, potted plants, night shutters
   props = buildProps(town, grid, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high',
     (x, z) => !!market?.hit(x, z, 1.2) || !!dogs?.hit(x, z, 1.2) || kiosks.some((k) => Math.hypot(k.pos.x - x, k.pos.z - z) < 4) || Math.hypot(spawn.x - x, spawn.y - z) < 5 || !!town?.inPlaza(x, z), streets.ground);
-  scene.add(props.group);
+  props.group.name = 'ของริมทาง (props)'; scene.add(props.group);
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityProps = props.stats;
   crowd.addDiners(props.seats, quality === 'high');
   if (park) crowd.addDiners(park.seats, quality === 'high', quality === 'high' ? 10 : 6, 8600);
@@ -1181,7 +1270,7 @@ async function start() {
     business = new Business(town, data, centre, quality === 'high',
       (x, z) => !!pr.hit(x, z, 1.0) || !!market?.hit(x, z, 1.5) || kiosks.some((k) => Math.hypot(k.pos.x - x, k.pos.z - z) < 4) || Math.hypot(spawn.x - x, spawn.y - z) < 5,
       { pay: (d) => (d <= 0 ? (wallet.add(-d), true) : wallet.spend(d)), charge: (d) => wallet.add(-d) }, AREA);
-    scene.add(business.group);
+    business.group.name = 'ร้านธุรกิจ (business)'; scene.add(business.group);
     bizUi = new BusinessUI(business, sound);
     crowd.pull = (x, z) => business!.pull(x, z);
     crowd.keeperSpots = () => business!.keeperSpots();
@@ -1199,21 +1288,21 @@ async function start() {
     }
   }
   mark('crowd');
-  scene.add(crowd.group);
+  crowd.group.name = 'คนเดิน (crowd)'; scene.add(crowd.group);
   if (DEBUG) { (window as unknown as Record<string, unknown>).__cityCrowd = () => crowd?.stats(); (window as unknown as Record<string, unknown>).__cityCrowdObj = crowd; }
   // traffic: rot daeng, tuk-tuks, scooters, cars — driving on the left
   traffic = new Traffic(data, grid, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high', market ? market.closed : undefined);
-  signals = new Signals(data, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high' ? 4 : 3);
-  scene.add(signals.group);
+  signals = new Signals(data, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high' ? 4 : 3, (x, z) => !!grid && grid.offRoad(x, z, 0.35) && !grid.blocked(x, z, 0.2));
+  signals.group.name = 'ไฟจราจร (signals)'; scene.add(signals.group);
   traffic.signals = signals;
   crowd.crossOk = (x, z) => signals!.pedOk(x, z);
   // Thai street-name signs at the junctions (from the map's road names)
   const signs = buildStreetSigns(data, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high' ? 12 : 8);
-  scene.add(signs.group);
+  signs.group.name = 'ป้ายถนน (signs)'; scene.add(signs.group);
   if (DEBUG) (window as unknown as Record<string, unknown>).__citySigns = signs.count;
   if (DEBUG) (window as unknown as Record<string, unknown>).__citySignals = () => signals?.stats();
   traffic.onHorn = (kind, dist, x, z) => sound.horn(kind, dist, x !== undefined && z !== undefined ? panOf(x, z) : 0);
-  scene.add(traffic.group);
+  traffic.group.name = 'รถวิ่ง (traffic)'; scene.add(traffic.group);
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityTraffic = () => traffic?.stats();
   if (DEBUG) {
     const w = window as unknown as Record<string, unknown>;
@@ -1250,7 +1339,7 @@ async function start() {
   const spots = treeSpots(data, grid, [[spawn.x, spawn.y, 13], ...(town.plaza ? [town.plaza] : []), ...(market ? market.keepClear : []), ...(park ? [[park.centre.x, park.centre.y, 17] as [number, number, number]] : [])]);
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityTreeSpots = spots;
   grid.addTrees(spots);
-  scene.add(buildTrees(spots, quality === 'high'));
+  { const tg = buildTrees(spots, quality === 'high'); tg.name = 'ต้นไม้ (trees)'; scene.add(tg); }
 
   // real photographed sky: swaps in when downloaded; shadows follow the sun in the photo
   loadHdriSky(renderer, scene, quality === 'high', (hdri) => {

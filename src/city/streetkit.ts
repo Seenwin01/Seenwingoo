@@ -151,6 +151,9 @@ export function buildStreetKit(preset: StreetPreset, ctx: Ctx) {
       // the stall (1.6 × 0.8 m) and the vendor behind it must fit on the pavement
       const back = p.clone().addScaledVector(out, 1.0);
       if (!clearAt(p.x, p.y, 0.7) || !clearAt(back.x, back.y, 0.35)) continue;
+      // the front canopy poles and tarp edge (0.9 m toward the road) stay behind every kerb line, including the
+      // kerbs of side streets near a junction
+      if ([-1.15, 0, 1.15].some((lx) => { const q = p.clone().addScaledVector(along, lx).addScaledVector(out, -0.95); return !ctx.grid.offRoad(q.x, q.y, 0.15); })) continue;
       slots.push({ p, along, out, side });
       lastI = i;
     }
@@ -380,6 +383,7 @@ export function buildStreetKit(preset: StreetPreset, ctx: Ctx) {
     standIn.add(im); standIns[id] = im;
   }
   group.add(standIn);
+  group.name = `ถนนต้นแบบ (${preset.id})`;
   ctx.scene.add(group);
 
   // real models: high setting only, after the first frames

@@ -395,6 +395,7 @@ export class Games {
     this.toastEl = document.createElement('div'); this.toastEl.id = 'gameToast'; this.toastEl.className = 'panel'; document.body.appendChild(this.toastEl);
     this.panel.addEventListener('click', (e) => this.onPanelClick(e));
     this.panel.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.group.name = this.group.name || 'มินิเกม (games)';
     host.scene.add(this.group);
 
     // checkpoint marker: a glowing ring on the ground and a soft beam of light
