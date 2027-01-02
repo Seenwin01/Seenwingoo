@@ -100,6 +100,8 @@ export interface Shop {
 export interface Offer { shop: number; price: number; buyer: string; until: number }
 
 export interface EconState {
+  /** the district these plots belong to (saves before 2027-01-02 have none) */
+  zone?: string;
   v: 1;
   hour: number;
   granted: boolean;

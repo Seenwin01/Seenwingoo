@@ -1180,7 +1180,7 @@ async function start() {
     const pr = props;
     business = new Business(town, data, centre, quality === 'high',
       (x, z) => !!pr.hit(x, z, 1.0) || !!market?.hit(x, z, 1.5) || kiosks.some((k) => Math.hypot(k.pos.x - x, k.pos.z - z) < 4) || Math.hypot(spawn.x - x, spawn.y - z) < 5,
-      { pay: (d) => (d <= 0 ? (wallet.add(-d), true) : wallet.spend(d)), charge: (d) => wallet.add(-d) });
+      { pay: (d) => (d <= 0 ? (wallet.add(-d), true) : wallet.spend(d)), charge: (d) => wallet.add(-d) }, AREA);
     scene.add(business.group);
     bizUi = new BusinessUI(business, sound);
     crowd.pull = (x, z) => business!.pull(x, z);

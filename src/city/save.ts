@@ -135,6 +135,30 @@ export class SaveSystem {
       return false;
     }
   }
+  /** earlier cloud versions of this save (the server keeps one every 20 minutes, the last 8) */
+  private async listHistory() {
+    const code = this.code(), box = this.panel.querySelector('#saveHist') as HTMLElement | null;
+    if (!code || !box) return;
+    box.innerHTML = '<div style="color:var(--muted);font-size:12px;margin-top:6px">กำลังโหลด…</div>';
+    try {
+      const j = (await (await fetch(`/api/save?code=${code}&list=1`)).json()) as { versions?: Array<{ v: number; at: number; coins: number; shops: number; rooms: number }> };
+      const vs = j.versions ?? [];
+      box.innerHTML = vs.length
+        ? `<div style="font-size:12px;margin-top:8px">เลือกเวอร์ชันที่จะกู้คืน:</div>` + vs.map((x) => `<button class="btn" data-a="ver" data-v="${x.v}" style="display:block;width:100%;text-align:left;margin-top:4px">${new Date(x.at).toLocaleString('th-TH')} · 🪙 ${x.coins.toLocaleString()} · ร้าน ${x.shops} · ห้องเช่า ${x.rooms}</button>`).join('')
+        : '<div style="color:var(--muted);font-size:12px;margin-top:6px">ยังไม่มีเซฟย้อนหลัง (เริ่มเก็บตั้งแต่ 2 ม.ค. 2027)</div>';
+    } catch { box.innerHTML = '<div style="color:var(--muted);font-size:12px;margin-top:6px">โหลดรายการไม่สำเร็จ</div>'; }
+  }
+  private async loadVersion(v: number) {
+    const code = this.code();
+    if (!code) return;
+    try {
+      const j = (await (await fetch(`/api/save?code=${code}&v=${v}`)).json()) as { data?: Record<string, string>; at?: number };
+      if (!j.data) { this.toastFn('ไม่พบเวอร์ชันนี้'); return; }
+      if (!confirm(`กู้คืนเซฟเมื่อ ${new Date(j.at ?? 0).toLocaleString('th-TH')}?\nความคืบหน้าตอนนี้จะถูกแทนที่ (เก็บสำรองไว้ 1 ชุด และยังอยู่ในเซฟย้อนหลัง)`)) return;
+      restore(j.data);
+      this.go();
+    } catch { this.toastFn('กู้คืนไม่สำเร็จ ลองใหม่อีกครั้ง'); }
+  }
   private async loadCode(raw: string) {
     const code = clean(raw);
     if (code.length !== 16) { this.toastFn('รหัสบันทึกต้องมี 16 ตัวอักษร'); return; }
@@ -209,7 +233,8 @@ export class SaveSystem {
       </div>
       <div style="border-top:1px solid rgba(255,255,255,0.08);padding:8px 0">
         <b>📁 ไฟล์เซฟ</b>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button class="btn" data-a="file">ดาวน์โหลดไฟล์เซฟ</button><button class="btn" data-a="import">โหลดจากไฟล์</button>${ls('city_backup_before_load') ? '<button class="btn" data-a="undo">ย้อนการโหลดล่าสุด</button>' : ''}</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button class="btn" data-a="file">ดาวน์โหลดไฟล์เซฟ</button><button class="btn" data-a="import">โหลดจากไฟล์</button>${ls('city_backup_before_load') ? '<button class="btn" data-a="undo">ย้อนการโหลดล่าสุด</button>' : ''}${code ? '<button class="btn" data-a="hist">🕘 เซฟย้อนหลัง</button>' : ''}</div>
+        <div id="saveHist"></div>
       </div>
       <div style="color:var(--muted);font-size:11px">เซฟนี้เก็บเฉพาะเกมเมืองแมว (เหรียญ ร้าน ห้องเช่า อาชีพ สมุดสะสม ของแต่งตัว ตำแหน่ง) ไม่ยุ่งกับโปรไฟล์เกมกระดาน</div>`;
     this.panel.style.display = 'block';
@@ -226,5 +251,7 @@ export class SaveSystem {
     else if (a === 'file') this.download();
     else if (a === 'import') this.pickFile();
     else if (a === 'undo') this.undo();
+    else if (a === 'hist') await this.listHistory();
+    else if (a === 'ver') await this.loadVersion(Number(b.dataset.v));
   }
 }

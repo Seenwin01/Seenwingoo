@@ -11,13 +11,23 @@ import type { CityData } from './cityGeometry';
 import type { Town } from './plaza';
 import { advance, BIZ, HOURS, initState, nowHour, shopName, topUpRivals, type EconState, type Plot, type Purse, type Shop, type World } from './economy';
 
-const KEY = 'city_biz';
+/** one save per district (Tha Phae keeps the original key so older saves still load) */
+const keyFor = (zone: string) => (zone === 'thaphae' ? 'city_biz' : `city_biz_${zone}`);
 const PLOT_R = 170; // plots within this distance of the gate
 const MAX_PLOTS = 70;
 
-function load(): EconState | null {
-  try { const v = localStorage.getItem(KEY); const s = v ? (JSON.parse(v) as EconState) : null; return s && s.v === 1 ? s : null; } catch { return null; }
+function loadKey(key: string): EconState | null {
+  try { const v = localStorage.getItem(key); const s = v ? (JSON.parse(v) as EconState) : null; return s && s.v === 1 ? s : null; } catch { return null; }
 }
+function load(zone: string): { st: EconState | null; legacy: boolean } {
+  const own = loadKey(keyFor(zone));
+  if (own || zone === 'thaphae') return { st: own, legacy: zone === 'thaphae' && !!own && !own.zone };
+  // before per-district saves, every district wrote 'city_biz': adopt it here only if it was written here
+  const old = loadKey('city_biz');
+  return old && (old.zone === zone || !old.zone) ? { st: old, legacy: !old.zone } : { st: null, legacy: false };
+}
+/** plot ids encode the shop front position: round(x) * 10007 + round(z) */
+function plotPos(id: number): [number, number] { const x = Math.round(id / 10007); return [x, id - x * 10007]; }
 
 /** distance from a point to a polyline, and that segment's index */
 function distToLine(line: number[], x: number, z: number) {
@@ -182,14 +192,42 @@ export class Business {
   onChange: (() => void) | null = null;
   readonly purse: Purse;
 
-  constructor(town: Town, data: CityData, centre: THREE.Vector2, private high: boolean, avoid: (x: number, z: number) => boolean, purse: Purse) {
+  private key = 'city_biz';
+
+  constructor(town: Town, data: CityData, centre: THREE.Vector2, private high: boolean, avoid: (x: number, z: number) => boolean, purse: Purse, zone = 'thaphae') {
     this.purse = purse;
     this.plots = makePlots(town, data, centre, avoid);
     this.plotMap = new Map(this.plots.map((p) => [p.id, p]));
-    const saved = load();
-    // a save from a different map layout can't be mapped onto these plots: start fresh
-    const fits = saved && saved.shops.every((s) => this.plotMap.has(s.plot));
+    this.key = keyFor(zone);
+    const { st: saved, legacy } = load(zone);
+    // never throw a save away: when the map moved a little (roads refitted, new OSM data) move each shop to the
+    // plot nearest to where it stood; keep a copy of the untouched save first
+    let fits = false;
+    if (saved) {
+      const used = new Set<number>();
+      let matched = 0;
+      // the player's shops first, so they get the closest plots
+      const order = saved.shops.map((_, i) => i).sort((a, b) => Number(saved.shops[b].owner === 'me') - Number(saved.shops[a].owner === 'me'));
+      // plot ids are negative west/north of the centre, so "not found" is null, not -1
+      const moved = new Array<number | null>(saved.shops.length).fill(null);
+      for (const i of order) {
+        const sh = saved.shops[i];
+        if (this.plotMap.has(sh.plot) && !used.has(sh.plot)) { used.add(sh.plot); moved[i] = sh.plot; matched++; continue; }
+        const [x, z] = plotPos(sh.plot);
+        let best: number | null = null, bd = sh.owner === 'me' ? 80 : 10;
+        for (const p of this.plots) { if (used.has(p.id)) continue; const d = Math.hypot(p.x - x, p.z - z); if (d < bd) { bd = d; best = p.id; } }
+        if (best !== null) { used.add(best); moved[i] = best; if (bd < 10) matched++; }
+      }
+      const foreign = legacy && saved.shops.length > 0 && matched / saved.shops.length < 0.6;
+      if (moved.some((m, i) => m !== saved.shops[i].plot) || foreign) try { localStorage.setItem(`${this.key}_backup`, JSON.stringify(saved)); } catch { /* */ }
+      if (!foreign) {
+        saved.shops = saved.shops.filter((sh, i) => { const m = moved[i]; if (m === null) return false; sh.plot = m; return true; });
+        saved.offers = (saved.offers ?? []).filter((o) => saved.shops.some((sh) => sh.id === o.shop));
+        fits = true;
+      }
+    }
     this.st = fits ? saved! : initState(this.plots);
+    this.st.zone = zone;
     // older saves may hold shops named "undefined" (the negative-index bug): give them a real name
     for (const sh of this.st.shops) if (!sh.name || sh.name === 'undefined') sh.name = shopName(sh.type, sh.id * 3 + sh.plot);
     if (fits) {
@@ -205,7 +243,7 @@ export class Business {
     this.rebuild();
   }
 
-  save() { try { localStorage.setItem(KEY, JSON.stringify(this.st)); } catch { /* private mode */ } }
+  save() { try { localStorage.setItem(this.key, JSON.stringify(this.st)); } catch { /* private mode */ } }
 
   shopAt(plotId: number) { return this.st.shops.find((s) => s.plot === plotId) ?? null; }
   plotOf(s: Shop) { return this.plotMap.get(s.plot)!; }
