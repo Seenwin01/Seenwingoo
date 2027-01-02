@@ -687,6 +687,43 @@ function raceSocket(ws: WebSocket) {
 }
 
 export class Lobby extends DurableObject<Env> {
+  /** city cloud saves: one 16-letter save code → a copy of the player's city_* data (in-game progress only) */
+  private saveHits = new Map<string, { t: number; n: number }>();
+  private async citySave(request: Request, url: URL): Promise<Response> {
+    const noStore = { 'cache-control': 'no-store' };
+    const ip = request.headers.get('CF-Connecting-IP') || 'local';
+    const now = Date.now();
+    const hit = this.saveHits.get(ip);
+    if (hit && now - hit.t < 60_000) { if (++hit.n > 30) return Response.json({ error: 'slow_down' }, { status: 429 }); } else this.saveHits.set(ip, { t: now, n: 1 });
+    if (this.saveHits.size > 5000) this.saveHits.clear();
+    const keyFor = async (code: string) => {
+      const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('city-save:' + code));
+      return 'save:' + [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, '0')).join('');
+    };
+    const okCode = (c: string) => /^[A-HJ-NP-Z2-9]{16}$/.test(c);
+    if (request.method === 'GET') {
+      const code = (url.searchParams.get('code') ?? '').toUpperCase();
+      if (!okCode(code)) return Response.json({ error: 'bad_code' }, { status: 400 });
+      const v = await this.ctx.storage.get<{ data: Record<string, string>; at: number }>(await keyFor(code));
+      if (!v) return Response.json({ error: 'not_found' }, { status: 404, headers: noStore });
+      return Response.json(v, { headers: noStore });
+    }
+    if (request.method !== 'POST') return Response.json({ error: 'method_not_allowed' }, { status: 405 });
+    const text = await request.text();
+    if (text.length > 120_000) return Response.json({ error: 'too_big' }, { status: 413 });
+    let body: { code?: unknown; data?: unknown };
+    try { body = JSON.parse(text); } catch { return Response.json({ error: 'bad_json' }, { status: 400 }); }
+    const code = String(body.code ?? '').toUpperCase();
+    if (!okCode(code)) return Response.json({ error: 'bad_code' }, { status: 400 });
+    const data: Record<string, string> = {};
+    if (!body.data || typeof body.data !== 'object') return Response.json({ error: 'bad_data' }, { status: 400 });
+    for (const [k, v] of Object.entries(body.data as Record<string, unknown>)) {
+      if (/^city_[a-z0-9_]{1,40}$/.test(k) && typeof v === 'string') data[k] = v;
+    }
+    await this.ctx.storage.put(await keyFor(code), { data, at: now });
+    return Response.json({ ok: true, at: now }, { headers: noStore });
+  }
+
   /** city leaderboards: top 20 per board ("race:<district>" fastest first, "fish" / "rich" biggest first) */
   private lbHits = new Map<string, { t: number; n: number }>();
   private async leaderboard(request: Request, url: URL): Promise<Response> {
@@ -727,6 +764,7 @@ export class Lobby extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === '/api/lb') return this.leaderboard(request, url);
+    if (url.pathname === '/api/save') return this.citySave(request, url);
     if (url.pathname === '/ws-race' && request.headers.get('Upgrade') === 'websocket') {
       const pair = new WebSocketPair();
       pair[1].accept();
@@ -924,6 +962,10 @@ export default {
     if (pathname === '/api/ai-coach') {
       if (request.method !== 'POST') return Response.json({ error: 'method_not_allowed' }, { status: 405 });
       return handleAiCoach(request, env);
+    }
+    if (pathname === '/api/save') {
+      const stub = env.LOBBY.get(env.LOBBY.idFromName('race'));
+      return stub.fetch(request);
     }
     if (pathname === '/api/lb') {
       const stub = env.LOBBY.get(env.LOBBY.idFromName('race'));
