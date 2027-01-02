@@ -127,7 +127,12 @@ const SHOP_NAMES: Record<BizType, string[]> = {
   guesthouse: ['บ้านพักท่าแพ', 'เรือนไม้เกสต์เฮาส์', 'ลานนาโฮม', 'บ้านสวนคูเมือง'],
 };
 
-export function shopName(t: BizType, seed: number) { const l = SHOP_NAMES[t]; return l[seed % l.length]; }
+export function shopName(t: BizType, seed: number) {
+  const l = SHOP_NAMES[t] ?? SHOP_NAMES.cafe;
+  // plot ids are negative west/north of the centre: a plain % would index l[-2] → "undefined" on the sign
+  const n = Number.isFinite(seed) ? Math.abs(Math.round(seed)) : 0;
+  return l[n % l.length];
+}
 /** deterministic 0..1 from a number (integer hash; evenly spread even for consecutive inputs) */
 const rnd = (n: number) => {
   let t = (Math.round(n * 1000) + 0x6d2b79f5) | 0;

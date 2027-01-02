@@ -793,3 +793,77 @@ export function treeSpots(data: CityData, grid: CollisionGrid, avoid: Array<[num
     }
   return out.slice(0, 900);
 }
+
+/**
+ * OpenStreetMap sometimes runs a road centre line straight through a building footprint (service lanes and
+ * alleys that pass under an arcade, or slightly misaligned traces). Drawn as asphalt, that looks like the
+ * building stands in the road, and cars/people would route through it. Cut out the parts of every road whose
+ * centre line lies inside a building; the outside pieces keep the road's width, kind and name (extra pieces
+ * are appended, so road indices and `rn` stay aligned). Returns how many metres were removed.
+ */
+export function clipRoadsThroughBuildings(data: CityData): number {
+  const CELL = 20;
+  const cells = new Map<string, number[]>();
+  const boxes = data.b.map(([ring]) => {
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (let i = 0; i < ring.length; i += 2) { x0 = Math.min(x0, ring[i]); x1 = Math.max(x1, ring[i]); z0 = Math.min(z0, ring[i + 1]); z1 = Math.max(z1, ring[i + 1]); }
+    return [x0, z0, x1, z1];
+  });
+  boxes.forEach(([x0, z0, x1, z1], bi) => {
+    for (let cx = Math.floor(x0 / CELL); cx <= Math.floor(x1 / CELL); cx++)
+      for (let cz = Math.floor(z0 / CELL); cz <= Math.floor(z1 / CELL); cz++) {
+        const k = cx + ',' + cz; const l = cells.get(k); if (l) l.push(bi); else cells.set(k, [bi]);
+      }
+  });
+  const inRing = (x: number, z: number, r: number[]) => {
+    let c = false;
+    for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+      const xi = r[i], zi = r[i + 1], xj = r[j], zj = r[j + 1];
+      if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) c = !c;
+    }
+    return c;
+  };
+  const inside = (x: number, z: number) => {
+    const l = cells.get(Math.floor(x / CELL) + ',' + Math.floor(z / CELL));
+    if (!l) return false;
+    for (const bi of l) { const b = boxes[bi]; if (x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3] && inRing(x, z, data.b[bi][0])) return true; }
+    return false;
+  };
+  let removed = 0;
+  const extra: Array<{ r: [number[], number, number]; n: string | undefined }> = [];
+  const keep: boolean[] = [];
+  data.r.forEach((road, ri) => {
+    const [line, w, k] = road;
+    const pieces: number[][] = [];
+    let cur: number[] = [];
+    let cut = 0;
+    for (let i = 0; i < line.length - 2; i += 2) {
+      const ax = line[i], az = line[i + 1], bx = line[i + 2], bz = line[i + 3];
+      const L = Math.hypot(bx - ax, bz - az);
+      const n = Math.max(1, Math.ceil(L / 0.5));
+      for (let s = i === 0 ? 0 : 1; s <= n; s++) {
+        const t = s / n, x = ax + (bx - ax) * t, z = az + (bz - az) * t;
+        if (inside(x, z)) { cut += L / n; if (cur.length >= 4) pieces.push(cur); cur = []; continue; }
+        // keep original vertices and the points where the line leaves/enters a building
+        if (s === n || cur.length === 0 || s === 0) cur.push(x, z);
+        else if (inside(ax + (bx - ax) * ((s + 1) / n), az + (bz - az) * ((s + 1) / n))) cur.push(x, z);
+      }
+    }
+    if (cur.length >= 4) pieces.push(cur);
+    if (cut < 1) { keep.push(true); return; }
+    removed += cut;
+    const len = (p: number[]) => { let d = 0; for (let i = 0; i < p.length - 2; i += 2) d += Math.hypot(p[i + 2] - p[i], p[i + 3] - p[i + 1]); return d; };
+    const good = pieces.filter((p) => len(p) >= 1.5);
+    if (!good.length) { keep.push(false); return; }
+    road[0] = good[0];
+    keep.push(true);
+    for (const p of good.slice(1)) extra.push({ r: [p, w, k], n: data.rn?.[ri] });
+  });
+  if (removed > 0) {
+    const rn = data.rn;
+    data.r = data.r.filter((_, i) => keep[i]);
+    if (rn) data.rn = rn.filter((_, i) => keep[i]);
+    for (const e of extra) { data.r.push(e.r); if (data.rn) data.rn.push(e.n ?? ''); }
+  }
+  return removed;
+}

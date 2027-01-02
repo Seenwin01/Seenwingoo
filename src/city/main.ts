@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Cat } from './cat';
-import { buildCity, CollisionGrid, treeSpots, type BuiltCity, type CityData } from './cityGeometry';
+import { buildCity, clipRoadsThroughBuildings, CollisionGrid, treeSpots, type BuiltCity, type CityData } from './cityGeometry';
 import { buildTrees, loadHdriSky, loadPhotoSurfaces, WIND } from './photo';
 import { dressTown, type Town } from './plaza';
 import { Atmosphere, type TimeOfDay } from './atmos';
@@ -217,7 +217,11 @@ async function loadCity(): Promise<CityData> {
     const msg = (data as { error?: string } | null)?.error;
     throw new Error(msg || 'โหลดแผนที่ไม่สำเร็จ');
   }
-  return data as CityData;
+  const city = data as CityData;
+  // roads whose centre line runs through a building would be drawn as asphalt under/through it
+  const cut = clipRoadsThroughBuildings(city);
+  if (DEBUG) (window as unknown as Record<string, unknown>).__cityRoadCut = Math.round(cut);
+  return city;
 }
 
 // ---------------------------------------------------------------------------
@@ -740,7 +744,9 @@ function tick() {
     diff = Math.atan2(Math.sin(diff), Math.cos(diff));
     heading += diff * Math.min(1, dt * 10);
     const p = cat.root.position;
-    const r = veh ? veh.radius : 0.32;
+    // a vehicle that spawns overlapping something (the red-truck sign pole, a stall) would be blocked in every
+    // direction: while it overlaps, test moves at cat size so it can always drive out, never into walls
+    const r = veh && !solidFor(cat.root.position.x, cat.root.position.z, veh.radius) ? veh.radius : 0.32;
     const lim = (data?.half ?? 300) + 40;
     const inBounds = (x: number, z: number) => Math.abs(x) < lim && Math.abs(z) < lim;
     const ox = p.x, oz = p.z;
@@ -931,6 +937,7 @@ function tick() {
     const w = window as unknown as Record<string, unknown>;
     w.__city = { fps, pos: [p.x, p.z], counts: city?.counts, near: nearKiosk?.label ?? null, heading, camYaw, dt, simTime, speed: moved, autoLowered, catY, airborne, airPounce, windup, stalking };
     w.__cityBlocked = (x: number, z: number) => grid?.blocked(x, z, 0.45);
+    w.__citySolid = (x: number, z: number, r: number) => ({ grid: !!grid?.blocked(x, z, r), crowd: !!crowd?.hit(x, z, r), traffic: !!traffic?.hit(x, z, r), market: !!market?.hit(x, z, r), dogs: !!dogs?.hit(x, z, r), temple: templeHit(x, z, r), props: !!props?.hit(x, z, r), business: !!business?.hit(x, z, r), park: !!park?.hit(x, z, r), games: !!games?.hit(x, z, r), jobs: !!jobs?.hit(x, z, r), kits: kits.some((k) => k.hit(x, z, r)) });
     w.__cityTeleport = (x: number, z: number) => { p.x = x; p.z = z; camTarget.set(x, 0.6, z); camSnap = true; };
     w.__cityCam = (yaw: number, pitch: number, dist: number) => { camYaw = yaw; camPitch = pitch; camDist = dist; camSnap = true; };
     w.__cityRig = () => ({ colliders: rig.colliders, dist: rig.distance, fp: rig.firstPersonAmount });

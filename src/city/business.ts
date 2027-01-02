@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { CityData } from './cityGeometry';
 import type { Town } from './plaza';
-import { advance, BIZ, HOURS, initState, nowHour, topUpRivals, type EconState, type Plot, type Purse, type Shop, type World } from './economy';
+import { advance, BIZ, HOURS, initState, nowHour, shopName, topUpRivals, type EconState, type Plot, type Purse, type Shop, type World } from './economy';
 
 const KEY = 'city_biz';
 const PLOT_R = 170; // plots within this distance of the gate
@@ -190,6 +190,8 @@ export class Business {
     // a save from a different map layout can't be mapped onto these plots: start fresh
     const fits = saved && saved.shops.every((s) => this.plotMap.has(s.plot));
     this.st = fits ? saved! : initState(this.plots);
+    // older saves may hold shops named "undefined" (the negative-index bug): give them a real name
+    for (const sh of this.st.shops) if (!sh.name || sh.name === 'undefined') sh.name = shopName(sh.type, sh.id * 3 + sh.plot);
     if (fits) {
       // older saves: bring the rival shops up to the full set
       topUpRivals(this.st, this.plots.slice().sort((a, b) => b.traffic - a.traffic).filter((_, i) => i % 3 !== 0));
