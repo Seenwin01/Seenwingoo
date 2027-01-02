@@ -55,7 +55,7 @@ export function buildTemples(city: BuiltCity, grid: CollisionGrid, high: boolean
 
   for (const t0 of city.temples) {
     const t = { ...t0 };
-    const { L, W } = t;
+    let { L, W } = t;
     // the entrance faces the nearest street; the chedi then stands behind, away from it
     const roadDist = (sx: number) => {
       const ex = t.cx + t.dx * (L / 2) * sx, ez = t.cz + t.dz * (L / 2) * sx;
@@ -68,6 +68,19 @@ export function buildTemples(city: BuiltCity, grid: CollisionGrid, high: boolean
     const base = new THREE.Matrix4().compose(V(t.cx, 0, t.cz), new THREE.Quaternion().setFromAxisAngle(V(0, 1, 0), yaw), V(1, 1, 1));
     const at = (x: number, y: number, z: number, sx: number, sy: number, sz: number, rx = 0, ry = 0, rz = 0) =>
       new THREE.Matrix4().multiplyMatrices(base, M.compose(V(x, y, z), Q.setFromEuler(E.set(rx, ry, rz)), V(sx, sy, sz)).clone());
+    // the hall's box must not reach onto a carriageway: shrink it (up to ~35 %) until its outline is clear
+    for (let k = 0; k < 6; k++) {
+      let clear = true;
+      for (let i = 0; i < 16 && clear; i++) {
+        const u = i / 16, a = u * 4, side = Math.floor(a), f = a - side;
+        const lx = side === 0 ? -1 + 2 * f : side === 1 ? 1 : side === 2 ? 1 - 2 * f : -1;
+        const lz = side === 0 ? -1 : side === 1 ? -1 + 2 * f : side === 2 ? 1 : 1 - 2 * f;
+        const x = t.cx + Math.cos(yaw) * lx * W / 2 + Math.sin(yaw) * lz * L / 2, z = t.cz - Math.sin(yaw) * lx * W / 2 + Math.cos(yaw) * lz * L / 2;
+        if (!grid.offRoad(x, z, 0.2)) clear = false;
+      }
+      if (clear) break;
+      L *= 0.93; W *= 0.93;
+    }
     const hl = L / 2, hw = W / 2;
     const plat = 0.7, wallH = Math.min(3.4, 2.4 + W * 0.06);
     const plaster = '#efe9dc', brick = '#a0533a', tile = '#7e2a18', tileDark = '#5e1d10', red = '#8c1f14';
