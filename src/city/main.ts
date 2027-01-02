@@ -16,6 +16,7 @@ import { Jobs } from './jobs';
 import { installJobs2 } from './jobs2';
 import { installLife } from './life';
 import { cityFeel } from './events';
+import { SaveSystem, startZone, resumeFor } from './save';
 import { Fx } from './fx';
 import { CameraRig } from './camrig';
 import { COATS } from './catfur';
@@ -34,7 +35,7 @@ const STALL_LABEL: Record<string, string> = Object.fromEntries(Object.entries(ST
 import { DustParticles, setupSky } from './realism';
 import { makePost, type Post } from './post';
 
-const AREA = new URLSearchParams(location.search).get('area') || 'thaphae';
+const AREA = startZone();
 const DEBUG = new URLSearchParams(location.search).has('debug');
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -302,7 +303,7 @@ window.addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (/^Digit[1-4]$/.test(e.code) && jobs?.key(Number(e.code.slice(5)))) { e.preventDefault(); return; }
   if (e.code === 'KeyE' || e.code === 'Enter') tryEnter();
-  if (e.code === 'Escape') { marketUi?.close(); bizUi?.close(); games?.close(); jobs?.close(); }
+  if (e.code === 'Escape') { marketUi?.close(); bizUi?.close(); games?.close(); jobs?.close(); saver?.close(); }
   if (e.code === 'KeyV' && !e.repeat) toggleView();
   if (e.code === 'Space' && !e.repeat) doJump();
   if (e.code === 'KeyF' && !e.repeat) startPounce();
@@ -420,6 +421,7 @@ let games: Games | null = null;
 let jobs: Jobs | null = null;
 let catHidden = false;
 let life: ReturnType<typeof installLife> | null = null;
+let saver: SaveSystem | null = null;
 /** walking-surface height: pavements, roads, the plaza */
 let groundAt: (x: number, z: number) => number = () => 0;
 let groundY = 0;
@@ -452,6 +454,7 @@ $('shopBtn').addEventListener('click', () => games?.openShop());
 $('gamesBtn').addEventListener('click', () => games?.openGames());
 $('jobsBtn').addEventListener('click', () => jobs?.openPanel());
 $('bookBtn').addEventListener('click', () => void life?.openBook());
+$('saveBtn').addEventListener('click', () => saver?.openPanel());
 /** put the cat somewhere (the games' "take me there" and the race start) */
 function teleport(x: number, z: number, h: number) {
   const f = findFree(x, z);
@@ -852,6 +855,7 @@ function tick() {
   games?.update(dt, { pos: p, airborne, catY, heading });
   jobs?.update(dt, { pos: p, airborne, crouch: stalking, heading, speed: moved });
   life?.update(dt, p, airborne);
+  saver?.update(realDt);
   // business game: run any game hours that passed, the shop front the cat stands at
   if (business && bizUi) {
     business.update({ rain: atmos.rainAmt, market: !!market });
@@ -1084,6 +1088,16 @@ async function start() {
       if (games) { games.onTravel = () => { if (j2.stop) { games!.close(); j2.openTravel(); } }; games.onFestival = () => { games!.close(); j2.openFestival(); }; }
       if (DEBUG) (window as unknown as Record<string, unknown>).__cityJobs = jobs;
     } catch (e) { console.warn('jobs unavailable', e); jobs = null; }
+  }
+  // 💾 saving: the cat's district + spot every few seconds; cloud / file saves from the menu
+  saver = new SaveSystem(AREA, () => ({ x: cat.root.position.x, z: cat.root.position.z, h: heading }), (html) => (jobs ? jobs.toast(html, 2.6) : bizUi?.toast(html, 2.6)));
+  if (DEBUG) (window as unknown as Record<string, unknown>).__citySave = saver;
+  {
+    const r = resumeFor(AREA);
+    if (r && Math.abs(r.x) < data.half - 5 && Math.abs(r.z) < data.half - 5 && Math.hypot(r.x - spawn.x, r.z - spawn.y) > 1.5) {
+      teleport(r.x, r.z, r.h);
+      setTimeout(() => (jobs ? jobs.toast('💾 เล่นต่อจากที่ค้างไว้', 2.2) : undefined), 1200);
+    }
   }
   // business game: rentable shophouse bays, signs of every business, customers from the crowd
   {
