@@ -686,6 +686,18 @@ function raceSocket(ws: WebSocket) {
   ws.addEventListener('error', leave);
 }
 
+/** what an earlier cloud save held, for the "restore an earlier version" list */
+function saveSummary(d: Record<string, string>) {
+  let shops = 0, rooms = 0;
+  for (const [k, v] of Object.entries(d)) {
+    try {
+      if (k.startsWith('city_biz') && !k.endsWith('_backup')) shops += (JSON.parse(v) as { shops?: Array<{ owner?: string }> }).shops?.filter((x) => x.owner === 'me').length ?? 0;
+      if (k === 'city_rent') rooms = Object.keys((JSON.parse(v) as { owned?: object }).owned ?? {}).length;
+    } catch { /* */ }
+  }
+  return { coins: Number(d.city_coins ?? 0) || 0, shops, rooms };
+}
+
 export class Lobby extends DurableObject<Env> {
   /** city cloud saves: one 16-letter save code → a copy of the player's city_* data (in-game progress only) */
   private saveHits = new Map<string, { t: number; n: number }>();
@@ -704,7 +716,17 @@ export class Lobby extends DurableObject<Env> {
     if (request.method === 'GET') {
       const code = (url.searchParams.get('code') ?? '').toUpperCase();
       if (!okCode(code)) return Response.json({ error: 'bad_code' }, { status: 400 });
-      const v = await this.ctx.storage.get<{ data: Record<string, string>; at: number }>(await keyFor(code));
+      const key = await keyFor(code);
+      // ?list=1 → earlier versions (newest first) with a short summary; ?v=N → that earlier version
+      if (url.searchParams.has('list') || url.searchParams.has('v')) {
+        const hist = (await this.ctx.storage.get<Array<{ data: Record<string, string>; at: number }>>(key + ':h')) ?? [];
+        if (url.searchParams.has('v')) {
+          const h = hist[Number(url.searchParams.get('v'))];
+          return h ? Response.json(h, { headers: noStore }) : Response.json({ error: 'not_found' }, { status: 404, headers: noStore });
+        }
+        return Response.json({ versions: hist.map((h, i) => ({ v: i, at: h.at, ...saveSummary(h.data) })) }, { headers: noStore });
+      }
+      const v = await this.ctx.storage.get<{ data: Record<string, string>; at: number }>(key);
       if (!v) return Response.json({ error: 'not_found' }, { status: 404, headers: noStore });
       return Response.json(v, { headers: noStore });
     }
@@ -720,7 +742,14 @@ export class Lobby extends DurableObject<Env> {
     for (const [k, v] of Object.entries(body.data as Record<string, unknown>)) {
       if (/^city_[a-z0-9_]{1,40}$/.test(k) && typeof v === 'string') data[k] = v;
     }
-    await this.ctx.storage.put(await keyFor(code), { data, at: now });
+    const key = await keyFor(code);
+    // keep earlier versions (one every 20 minutes, the last 8) so an accidental reset can be rolled back
+    const prev = await this.ctx.storage.get<{ data: Record<string, string>; at: number }>(key);
+    if (prev) {
+      const hist = (await this.ctx.storage.get<Array<{ data: Record<string, string>; at: number }>>(key + ':h')) ?? [];
+      if (!hist.length || prev.at - hist[0].at >= 20 * 60_000) { hist.unshift(prev); await this.ctx.storage.put(key + ':h', hist.slice(0, 8)); }
+    }
+    await this.ctx.storage.put(key, { data, at: now });
     return Response.json({ ok: true, at: now }, { headers: noStore });
   }
 
