@@ -17,6 +17,7 @@ import { installJobs2 } from './jobs2';
 import { installLife } from './life';
 import { cityFeel } from './events';
 import { SaveSystem, startZone, resumeFor } from './save';
+import { STREETS, buildStreetKit } from './streetkit';
 import { Fx } from './fx';
 import { CameraRig } from './camrig';
 import { COATS } from './catfur';
@@ -422,6 +423,7 @@ let jobs: Jobs | null = null;
 let catHidden = false;
 let life: ReturnType<typeof installLife> | null = null;
 let saver: SaveSystem | null = null;
+let kits: Array<ReturnType<typeof buildStreetKit>> = [];
 /** walking-surface height: pavements, roads, the plaza */
 let groundAt: (x: number, z: number) => number = () => 0;
 let groundY = 0;
@@ -436,7 +438,7 @@ let bizUi: BusinessUI | null = null;
 let nearPlot: ReturnType<Business['nearest']> = null;
 let visitSoundT = 0;
 /** solid for the cat: buildings, walls, trees, poles, water — and people */
-const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r) || !!props?.hit(x, z, r) || !!business?.hit(x, z, r) || !!park?.hit(x, z, r) || !!games?.hit(x, z, r) || !!jobs?.hit(x, z, r));
+const solidFor = (x: number, z: number, r: number) => !!grid && (grid.blocked(x, z, r) || !!crowd?.hit(x, z, r) || !!traffic?.hit(x, z, r) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r) || !!props?.hit(x, z, r) || !!business?.hit(x, z, r) || !!park?.hit(x, z, r) || !!games?.hit(x, z, r) || !!jobs?.hit(x, z, r) || kits.some((k) => k.hit(x, z, r)));
 // a long-haired Persian: fur shells (more layers = fuller coat)
 const cat = new Cat(quality === 'high' ? 14 : isTouch ? 7 : 10);
 {
@@ -856,6 +858,7 @@ function tick() {
   jobs?.update(dt, { pos: p, airborne, crouch: stalking, heading, speed: moved });
   life?.update(dt, p, airborne);
   saver?.update(realDt);
+  for (const k of kits) k.update();
   // business game: run any game hours that passed, the shop front the cat stands at
   if (business && bizUi) {
     business.update({ rain: atmos.rainAmt, market: !!market });
@@ -933,6 +936,7 @@ function tick() {
     w.__cityRig = () => ({ colliders: rig.colliders, dist: rig.distance, fp: rig.firstPersonAmount });
     w.__cityView = toggleView;
     w.__cityCat = cat;
+    w.__cityTeleport = teleport;
     w.__cityKiosks = kiosks.map((k) => [k.pos.x, k.pos.z, k.label]);
   }
   dbg?.end();
@@ -1048,10 +1052,16 @@ async function start() {
   if (DEBUG) (window as unknown as Record<string, unknown>).__cityProps = props.stats;
   crowd.addDiners(props.seats, quality === 'high');
   if (park) crowd.addDiners(park.seats, quality === 'high', quality === 'high' ? 10 : 6, 8600);
+  // hero streets: market stalls, goods, lanterns, signs … from presets (streetkit.ts)
+  for (const pr of STREETS.filter((s) => s.zone === AREA)) {
+    try { kits.push(buildStreetKit(pr, { scene, data, grid, ground: (x, z) => groundAt(x, z), high: quality === 'high', touch: isTouch, night: () => atmos.night })); }
+    catch (e) { console.warn('street kit failed', pr.id, e); }
+  }
+  if (DEBUG) (window as unknown as Record<string, unknown>).__cityKits = kits;
   // mini-games round the plaza (race track, fish hunt, butterflies) and the cat shop
   {
     const g2 = grid, tw = town;
-    const staticSolid = (x: number, z: number, r: number) => !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r) || !!props?.hit(x, z, r) || !!business?.hit(x, z, r) || !!park?.hit(x, z, r) || kiosks.some((k) => Math.hypot(k.pos.x - x, k.pos.z - z) < 2 + r);
+    const staticSolid = (x: number, z: number, r: number) => kits.some((k) => k.hit(x, z, r)) || !!market?.hit(x, z, r) || !!dogs?.hit(x, z, r) || templeHit(x, z, r) || !!props?.hit(x, z, r) || !!business?.hit(x, z, r) || !!park?.hit(x, z, r) || kiosks.some((k) => Math.hypot(k.pos.x - x, k.pos.z - z) < 2 + r);
     try {
       games = new Games({
         scene, grid: g2, town: tw, ground: (x, z) => groundAt(x, z), solid: staticSolid, sound, fx, high: quality === 'high', touch: isTouch, cat,

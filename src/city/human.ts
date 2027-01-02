@@ -6,6 +6,7 @@
  * talking gestures and a walk cycle. No downloaded models: everything is built here.
  */
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 export interface Look {
   height: number; // metres
@@ -343,6 +344,37 @@ export class Human {
       const st = mesh(new THREE.CylinderGeometry(0.006, 0.006, r(0.2), 6), new THREE.MeshStandardMaterial({ color: '#c0c0c0', metalness: 0.9, roughness: 0.3 }), hand, 0, -r(0.1), 0.01);
       mesh(new THREE.SphereGeometry(0.03, 12, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), st.material as THREE.Material, st, 0, -r(0.1), 0);
     }
+  }
+
+  /**
+   * Freeze the current pose into one mesh per material (a handful of draw calls instead of ~70): for the many
+   * background people (vendors behind stalls) who don't need to move.
+   */
+  bake(): THREE.Group {
+    this.root.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(this.root.matrixWorld).invert();
+    const byMat = new Map<THREE.Material, THREE.BufferGeometry[]>();
+    this.root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || !m.visible) return;
+      let g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+      for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
+      if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      g = g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld));
+      const mat = m.material as THREE.Material;
+      if (!byMat.has(mat)) byMat.set(mat, []);
+      byMat.get(mat)!.push(g);
+    });
+    const out = new THREE.Group();
+    for (const [mat, gs] of byMat) {
+      const merged = mergeGeometries(gs, false);
+      if (!merged) continue;
+      const mesh = new THREE.Mesh(merged, mat);
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      out.add(mesh);
+    }
+    out.position.copy(this.root.position); out.quaternion.copy(this.root.quaternion); out.scale.copy(this.root.scale);
+    return out;
   }
 
   /** the character looks at a point (world), talks (waves a hand), or walks at `speed` m/s */
