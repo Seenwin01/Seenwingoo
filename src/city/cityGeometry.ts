@@ -801,6 +801,150 @@ export function treeSpots(data: CityData, grid: CollisionGrid, avoid: Array<[num
  * centre line lies inside a building; the outside pieces keep the road's width, kind and name (extra pieces
  * are appended, so road indices and `rn` stay aligned). Returns how many metres were removed.
  */
+/** point-in-any-building test over a 20 m bucket grid of footprint bounding boxes */
+export function buildingTest(data: CityData) {
+  const CELL = 20;
+  const cells = new Map<string, number[]>();
+  const boxes = data.b.map(([ring]) => {
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (let i = 0; i < ring.length; i += 2) { x0 = Math.min(x0, ring[i]); x1 = Math.max(x1, ring[i]); z0 = Math.min(z0, ring[i + 1]); z1 = Math.max(z1, ring[i + 1]); }
+    return [x0, z0, x1, z1];
+  });
+  boxes.forEach(([x0, z0, x1, z1], bi) => {
+    for (let cx = Math.floor(x0 / CELL); cx <= Math.floor(x1 / CELL); cx++)
+      for (let cz = Math.floor(z0 / CELL); cz <= Math.floor(z1 / CELL); cz++) {
+        const k = cx + ',' + cz; const l = cells.get(k); if (l) l.push(bi); else cells.set(k, [bi]);
+      }
+  });
+  const inRing = (x: number, z: number, r: number[]) => {
+    let c = false;
+    for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+      const xi = r[i], zi = r[i + 1], xj = r[j], zj = r[j + 1];
+      if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) c = !c;
+    }
+    return c;
+  };
+  return (x: number, z: number) => {
+    const l = cells.get(Math.floor(x / CELL) + ',' + Math.floor(z / CELL));
+    if (!l) return false;
+    for (const bi of l) { const b = boxes[bi]; if (x >= b[0] && x <= b[2] && z >= b[1] && z <= b[3] && inRing(x, z, data.b[bi][0])) return true; }
+    return false;
+  };
+}
+
+/** metres of road surface (both edges, sampled every metre) lying inside buildings: for audits and tests */
+export function roadBuildingOverlap(data: CityData): number {
+  const inside = buildingTest(data);
+  let m = 0;
+  for (const [line, w] of data.r) {
+    for (let i = 0; i < line.length - 2; i += 2) {
+      const ax = line[i], az = line[i + 1], bx = line[i + 2], bz = line[i + 3];
+      const L = Math.hypot(bx - ax, bz - az); if (L < 1e-3) continue;
+      const nx = -(bz - az) / L, nz = (bx - ax) / L, hw = w / 2 - 0.15;
+      for (let t = 0.5; t < L; t += 1) {
+        const x = ax + (bx - ax) * t / L, z = az + (bz - az) * t / L;
+        if (inside(x + nx * hw, z + nz * hw)) m += 0.5;
+        if (inside(x - nx * hw, z - nz * hw)) m += 0.5;
+      }
+    }
+  }
+  return m;
+}
+
+/**
+ * Roads whose EDGE runs under a building (the centre line is clear but the carriageway is wider than the gap
+ * OSM leaves, or the trace is a metre off): measure the clear distance to buildings on both sides every 1.5 m,
+ * slide the centre line toward the free side just enough (never more than the half width, smoothed so the road
+ * bends gently), and where the gap between buildings is narrower than the road, narrow that stretch to the gap.
+ * Narrowed stretches become their own road pieces (appended, same kind and name). Returns metres changed.
+ */
+export function fitRoadsBetweenBuildings(data: CityData): { shifted: number; narrowed: number } {
+  const inside = buildingTest(data);
+  const STEP = 1.5, MARGIN = 0.25, RAY = 0.25;
+  let shifted = 0, narrowed = 0;
+  const extra: Array<{ r: [number[], number, number]; n: string | undefined }> = [];
+  data.r.forEach((road, ri) => {
+    const [line, w, k] = road;
+    const hw = w / 2;
+    // resample, remembering each sample's normal (vertices take the average of both segments)
+    const P: number[] = [], N: number[] = [];
+    const segN = (i: number) => { const dx = line[i + 2] - line[i], dz = line[i + 3] - line[i + 1]; const L = Math.hypot(dx, dz) || 1; return [-dz / L, dx / L]; };
+    const nSeg = line.length / 2 - 1;
+    for (let si = 0; si < nSeg; si++) {
+      const i = si * 2;
+      const ax = line[i], az = line[i + 1], bx = line[i + 2], bz = line[i + 3];
+      const L = Math.hypot(bx - ax, bz - az);
+      const n = Math.max(1, Math.ceil(L / STEP));
+      const [nx, nz] = segN(i);
+      for (let s = si === 0 ? 0 : 1; s <= n; s++) {
+        P.push(ax + (bx - ax) * s / n, az + (bz - az) * s / n);
+        if (s === n && si < nSeg - 1) { const [mx, mz] = segN(i + 2); const l = Math.hypot(nx + mx, nz + mz) || 1; N.push((nx + mx) / l, (nz + mz) / l); }
+        else N.push(nx, nz);
+      }
+    }
+    const m = P.length / 2;
+    if (m < 2) return;
+    const reach = hw + MARGIN + 0.5;
+    const clear = (x: number, z: number, dx: number, dz: number) => { for (let d = 0; d <= reach; d += RAY) if (inside(x + dx * d, z + dz * d)) return d; return Infinity; };
+    const off = new Float32Array(m), wid = new Float32Array(m).fill(w);
+    let any = false;
+    for (let j = 0; j < m; j++) {
+      const x = P[j * 2], z = P[j * 2 + 1], nx = N[j * 2], nz = N[j * 2 + 1];
+      if (inside(x, z)) continue; // handled by clipRoadsThroughBuildings
+      const cl = clear(x, z, nx, nz), cr = clear(x, z, -nx, -nz);
+      const need = hw + MARGIN;
+      if (cl >= need && cr >= need) continue;
+      any = true;
+      // allowed offsets o (toward +n): need - cr <= o <= cl - need
+      const lo = need - cr, hi = cl - need;
+      if (lo <= hi) off[j] = lo > 0 ? lo : hi < 0 ? hi : 0;
+      else { off[j] = (cl - cr) / 2; wid[j] = Math.max(2, Math.min(w, cl + cr - 2 * MARGIN)); }
+      off[j] = Math.max(-hw, Math.min(hw, off[j]));
+    }
+    if (!any) return;
+    // smooth the offsets (a road doesn't jog sideways) but keep the full push where it is needed
+    const sm = new Float32Array(m);
+    for (let j = 0; j < m; j++) {
+      let best = 0;
+      for (let q = Math.max(0, j - 4); q <= Math.min(m - 1, j + 4); q++) {
+        const fall = 1 - Math.abs(q - j) / 5; const v = off[q] * fall;
+        if (Math.abs(v) > Math.abs(best)) best = v;
+      }
+      sm[j] = best;
+    }
+    const Q: number[] = [];
+    for (let j = 0; j < m; j++) {
+      Q.push(P[j * 2] + N[j * 2] * sm[j], P[j * 2 + 1] + N[j * 2 + 1] * sm[j]);
+      if (Math.abs(sm[j]) > 0.05) shifted += STEP;
+    }
+    // width runs: split where the width has to change (0.5 m steps)
+    const qw = Array.from(wid, (v) => Math.min(w, Math.floor(v * 2) / 2));
+    const runs: Array<{ a: number; b: number; w: number }> = [];
+    let a = 0;
+    for (let j = 1; j <= m; j++) if (j === m || qw[j] !== qw[a]) { runs.push({ a, b: j - 1, w: qw[a] }); a = j; }
+    // a narrow run shorter than 3 samples is merged into its neighbours' narrower width (no flicker)
+    const simplify = (pts: number[]) => {
+      // drop samples that lie on the straight line between their neighbours (keeps the polyline light)
+      const out = [pts[0], pts[1]];
+      for (let j = 1; j < pts.length / 2 - 1; j++) {
+        const px = out[out.length - 2], pz = out[out.length - 1], x = pts[j * 2], z = pts[j * 2 + 1], qx = pts[j * 2 + 2], qz = pts[j * 2 + 3];
+        const L = Math.hypot(qx - px, qz - pz) || 1;
+        const dev = Math.abs((qx - px) * (pz - z) - (px - x) * (qz - pz)) / L;
+        if (dev > 0.04) out.push(x, z);
+      }
+      out.push(pts[pts.length - 2], pts[pts.length - 1]);
+      return out;
+    };
+    const piece = (r: { a: number; b: number }) => simplify(Q.slice(r.a * 2, Math.min(m, r.b + 2) * 2));
+    if (runs.length === 1) { road[0] = simplify(Q); return; }
+    for (const r of runs) if (r.w < w) narrowed += (r.b - r.a + 1) * STEP;
+    road[0] = piece(runs[0]); road[1] = runs[0].w;
+    for (const r of runs.slice(1)) { const p = piece(r); if (p.length >= 4) extra.push({ r: [p, r.w, k], n: data.rn?.[ri] }); }
+  });
+  for (const e of extra) { data.r.push(e.r); if (data.rn) data.rn.push(e.n ?? ''); }
+  return { shifted: Math.round(shifted), narrowed: Math.round(narrowed) };
+}
+
 export function clipRoadsThroughBuildings(data: CityData): number {
   const CELL = 20;
   const cells = new Map<string, number[]>();

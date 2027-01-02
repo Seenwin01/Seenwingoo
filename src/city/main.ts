@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Cat } from './cat';
-import { buildCity, clipRoadsThroughBuildings, CollisionGrid, treeSpots, type BuiltCity, type CityData } from './cityGeometry';
+import { buildCity, buildingTest, clipRoadsThroughBuildings, fitRoadsBetweenBuildings, roadBuildingOverlap, CollisionGrid, treeSpots, type BuiltCity, type CityData } from './cityGeometry';
 import { buildTrees, loadHdriSky, loadPhotoSurfaces, WIND } from './photo';
 import { dressTown, type Town } from './plaza';
 import { Atmosphere, type TimeOfDay } from './atmos';
@@ -219,8 +219,16 @@ async function loadCity(): Promise<CityData> {
   }
   const city = data as CityData;
   // roads whose centre line runs through a building would be drawn as asphalt under/through it
-  const cut = clipRoadsThroughBuildings(city);
-  if (DEBUG) (window as unknown as Record<string, unknown>).__cityRoadCut = Math.round(cut);
+  const before = DEBUG ? roadBuildingOverlap(city) : 0;
+  // ?debug=1&nofit=1 keeps the raw OSM roads, for before/after comparisons
+  const raw = DEBUG && new URLSearchParams(location.search).has('nofit');
+  const cut = raw ? 0 : clipRoadsThroughBuildings(city);
+  // …and roads whose edge runs under a building: slide them clear / narrow them to the gap
+  const fit = raw ? { shifted: 0, narrowed: 0 } : fitRoadsBetweenBuildings(city);
+  // a second pass catches roads that the first pass moved next to another building
+  const fit2 = raw ? { shifted: 0, narrowed: 0 } : fitRoadsBetweenBuildings(city);
+  fit.shifted += fit2.shifted; fit.narrowed += fit2.narrowed;
+  if (DEBUG) (window as unknown as Record<string, unknown>).__cityRoadCut = { cut: Math.round(cut), ...fit, overlapBefore: Math.round(before), overlapAfter: Math.round(roadBuildingOverlap(city)) };
   return city;
 }
 
@@ -937,6 +945,56 @@ function tick() {
     const w = window as unknown as Record<string, unknown>;
     w.__city = { fps, pos: [p.x, p.z], counts: city?.counts, near: nearKiosk?.label ?? null, heading, camYaw, dt, simTime, speed: moved, autoLowered, catY, airborne, airPounce, windup, stalking };
     w.__cityBlocked = (x: number, z: number) => grid?.blocked(x, z, 0.45);
+    // physics / placement audit of the whole loaded city: things that overlap buildings, float or sink
+    // debug: the worst spot where a road edge lies inside a building [x, z, camera yaw looking along the road]
+    w.__cityRoadSpots = () => {
+      if (!data) return null;
+      const inB = buildingTest(data);
+      let best: [number, number, number] | null = null, bestN = 0;
+      for (const [line, wd] of data.r) for (let i = 0; i < line.length - 2; i += 2) {
+        const ax = line[i], az = line[i + 1], bx = line[i + 2], bz = line[i + 3], L = Math.hypot(bx - ax, bz - az);
+        if (L < 1) continue;
+        const nx = -(bz - az) / L, nz = (bx - ax) / L; let n = 0;
+        for (let t = 0.5; t < L; t += 1) { const x = ax + (bx - ax) * t / L, z = az + (bz - az) * t / L; if (!inB(x, z) && (inB(x + nx * (wd / 2 - 0.15), z + nz * (wd / 2 - 0.15)) || inB(x - nx * (wd / 2 - 0.15), z - nz * (wd / 2 - 0.15)))) n++; }
+        if (n > bestN) { bestN = n; best = [(ax + bx) / 2, (az + bz) / 2, Math.atan2(-(bx - ax), -(bz - az)) + 0.6]; }
+      }
+      return best;
+    };
+    w.__cityAudit = async (secs = 8) => {
+      if (!data || !grid) return null;
+      const inB = buildingTest(data);
+      const g = grid;
+      const res: Record<string, unknown> = { roadUnderBuildings_m: Math.round(roadBuildingOverlap(data)) };
+      const spots = (w.__cityTreeSpots as Array<[number, number, number]> | undefined) ?? [];
+      res.trees = spots.length;
+      res.treesInBuildings = spots.filter(([x, z]) => inB(x, z)).length;
+      res.treesOnRoad = spots.filter(([x, z]) => g.onRoad(x, z)).length;
+      const t = traffic as unknown as { cars?: Array<{ pos: THREE.Vector3; kind: unknown }> } | null;
+      const c = crowd as unknown as { agents?: Array<{ pos: THREE.Vector3; hidden?: boolean }> } | null;
+      let carS = 0, carInB = 0, carOff = 0, carHit = 0, pplS = 0, pplInB = 0, pplOff = 0;
+      const carsInB = new Set<number>(), pplInBSet = new Set<number>();
+      const end = performance.now() + secs * 1000;
+      while (performance.now() < end) {
+        const cars = t?.cars ?? [];
+        cars.forEach((car, i) => {
+          carS++;
+          if (inB(car.pos.x, car.pos.z)) { carInB++; carsInB.add(i); }
+          if (Math.abs(car.pos.y - groundAt(car.pos.x, car.pos.z)) > 0.35) carOff++;
+          for (let j = i + 1; j < cars.length; j++) if (Math.hypot(cars[j].pos.x - car.pos.x, cars[j].pos.z - car.pos.z) < 1.6) carHit++;
+        });
+        (c?.agents ?? []).forEach((a, i) => {
+          if (a.hidden) return;
+          pplS++;
+          if (inB(a.pos.x, a.pos.z)) { pplInB++; pplInBSet.add(i); }
+          if (Math.abs(a.pos.y - groundAt(a.pos.x, a.pos.z)) > 0.35) pplOff++;
+        });
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      Object.assign(res, { carSamples: carS, carInBuilding: carInB, carsThatEnteredBuildings: carsInB.size, carOffGround: carOff, carOverlaps: carHit, peopleSamples: pplS, peopleInBuilding: pplInB, peopleThatEnteredBuildings: pplInBSet.size, peopleOffGround: pplOff });
+      const p = cat.root.position;
+      res.catInBuilding = inB(p.x, p.z);
+      return res;
+    };
     w.__citySolid = (x: number, z: number, r: number) => ({ grid: !!grid?.blocked(x, z, r), crowd: !!crowd?.hit(x, z, r), traffic: !!traffic?.hit(x, z, r), market: !!market?.hit(x, z, r), dogs: !!dogs?.hit(x, z, r), temple: templeHit(x, z, r), props: !!props?.hit(x, z, r), business: !!business?.hit(x, z, r), park: !!park?.hit(x, z, r), games: !!games?.hit(x, z, r), jobs: !!jobs?.hit(x, z, r), kits: kits.some((k) => k.hit(x, z, r)) });
     w.__cityTeleport = (x: number, z: number) => { p.x = x; p.z = z; camTarget.set(x, 0.6, z); camSnap = true; };
     w.__cityCam = (yaw: number, pitch: number, dist: number) => { camYaw = yaw; camPitch = pitch; camDist = dist; camSnap = true; };
@@ -1190,6 +1248,7 @@ async function start() {
   mark('tiles');
   // trees (kept clear of the spawn point, the game tables and the open plaza)
   const spots = treeSpots(data, grid, [[spawn.x, spawn.y, 13], ...(town.plaza ? [town.plaza] : []), ...(market ? market.keepClear : []), ...(park ? [[park.centre.x, park.centre.y, 17] as [number, number, number]] : [])]);
+  if (DEBUG) (window as unknown as Record<string, unknown>).__cityTreeSpots = spots;
   grid.addTrees(spots);
   scene.add(buildTrees(spots, quality === 'high'));
 
