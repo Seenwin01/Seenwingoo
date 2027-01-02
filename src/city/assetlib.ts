@@ -10,6 +10,27 @@
  */
 import * as THREE from 'three';
 import { loadModel } from './models';
+import { MeshoptSimplifier } from 'meshoptimizer/simplifier';
+
+/**
+ * Triangle budget per placed copy. Poly Haven scans are film-density (a crate is ~18k triangles, a bunch of
+ * bananas ~46k); dozens of them blew the street to 12M triangles. Each part is simplified once on load with
+ * meshoptimizer so a copy costs about this much, keeping the scanned silhouette and its textures.
+ */
+const BUDGET: Record<string, number> = { plastic_crate_01: 1400, wicker_basket_01: 2400, bananas: 2400, food_lychee_01: 1200, cardboard_box_01: 600, wooden_crate_01: 1400 };
+
+function simplify(geo: THREE.BufferGeometry, keep: number): THREE.BufferGeometry {
+  const pos = geo.getAttribute('position');
+  if (!MeshoptSimplifier.supported || !geo.index || !(pos.array instanceof Float32Array) || pos.itemSize !== 3 || 'isInterleavedBufferAttribute' in pos) return geo;
+  const src = new Uint32Array(geo.index.array);
+  const target = Math.max(36, Math.floor((src.length * keep) / 3) * 3);
+  if (target >= src.length) return geo;
+  const [idx] = MeshoptSimplifier.simplify(src, pos.array as Float32Array, 3, target, 0.02, ['LockBorder']);
+  if (idx.length < 12) return geo;
+  const out = geo.clone();
+  out.setIndex(new THREE.BufferAttribute(idx, 1));
+  return out;
+}
 
 export interface AssetEntry {
   id: string;
@@ -31,7 +52,7 @@ export const ASSETS: AssetEntry[] = [
   { id: 'wooden_crate_01', name: 'Wooden Crate 01', source: 'https://polyhaven.com/a/wooden_crate_01', license: 'CC0', author: 'ดูในหน้า asset', mb: 2.3, use: 'ลังไม้ใส่ผัก/ผลไม้' },
 ];
 
-export interface Template { parts: Array<{ geo: THREE.BufferGeometry; mat: THREE.Material; matrix: THREE.Matrix4 }>; size: THREE.Vector3; minY: number }
+export interface Template { parts: Array<{ geo: THREE.BufferGeometry; mat: THREE.Material; matrix: THREE.Matrix4 }>; size: THREE.Vector3; minY: number; tris: number }
 const cache = new Map<string, Promise<Template | null>>();
 
 export const modelUrl = (id: string) => `/api/ph/Models/gltf/1k/${id}/${id}_1k.gltf`;
@@ -40,18 +61,22 @@ export const modelUrl = (id: string) => `/api/ph/Models/gltf/1k/${id}/${id}_1k.g
 export function template(id: string): Promise<Template | null> {
   let p = cache.get(id);
   if (!p) {
-    p = loadModel(modelUrl(id)).then((g) => {
+    p = Promise.all([loadModel(modelUrl(id)), MeshoptSimplifier.ready.catch(() => undefined)]).then(([g]) => {
       g.updateMatrixWorld(true);
+      let total = 0;
+      g.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) total += (m.geometry.index ? m.geometry.index.count : m.geometry.getAttribute('position').count) / 3; });
+      const keep = Math.min(1, (BUDGET[id] ?? 2000) / Math.max(1, total));
       const parts: Template['parts'] = [];
       g.traverse((o) => {
         const m = o as THREE.Mesh;
         if (!m.isMesh) return;
         const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
         if (mat.map) mat.map.anisotropy = 4;
-        parts.push({ geo: m.geometry, mat, matrix: m.matrixWorld.clone() });
+        parts.push({ geo: keep < 1 ? simplify(m.geometry, keep) : m.geometry, mat, matrix: m.matrixWorld.clone() });
       });
       const box = new THREE.Box3().setFromObject(g);
-      return { parts, size: box.getSize(new THREE.Vector3()), minY: box.min.y };
+      const tris = parts.reduce((a, p) => a + (p.geo.index ? p.geo.index.count : p.geo.getAttribute('position').count) / 3, 0);
+      return { parts, size: box.getSize(new THREE.Vector3()), minY: box.min.y, tris };
     }).catch((e) => { console.warn('asset unavailable', id, e); return null; });
     cache.set(id, p);
   }

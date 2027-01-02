@@ -384,6 +384,7 @@ export function buildStreetKit(preset: StreetPreset, ctx: Ctx) {
 
   // real models: high setting only, after the first frames
   const loaded: string[] = [];
+  const modelTris: Record<string, number> = {};
   const wantModels = ctx.high && !ctx.touch && !(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
   if (wantModels) {
     setTimeout(() => {
@@ -391,7 +392,8 @@ export function buildStreetKit(preset: StreetPreset, ctx: Ctx) {
         if (!list.length) continue;
         void template(id).then((t) => {
           if (!t) return;
-          group.add(instances(t, list));
+          group.add(instances(t, list, id !== 'food_lychee_01' && id !== 'bananas'));
+          modelTris[id] = Math.round(t.tris);
           standIns[id]?.removeFromParent();
           loaded.push(id);
         });
@@ -406,6 +408,6 @@ export function buildStreetKit(preset: StreetPreset, ctx: Ctx) {
       const n = ctx.night();
       lanternMat.emissiveIntensity = 0.2 + n * 2.2;
     },
-    stats: () => ({ preset: preset.id, length: Math.round(length), stalls: slots.length, vendors: vendors.length, lanterns: lanternAt.length, signs: signN, models: loaded.slice(), wantModels, meshes: group.children.length }),
+    stats: () => ({ preset: preset.id, length: Math.round(length), stalls: slots.length, vendors: vendors.length, lanterns: lanternAt.length, signs: signN, models: loaded.slice(), modelTris: { ...modelTris }, wantModels, meshes: group.children.length }),
   };
 }
