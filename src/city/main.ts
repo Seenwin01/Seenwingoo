@@ -307,6 +307,10 @@ function addKiosk(x: number, z: number, label: string, color: string) {
   sp.position.set(x, 1.75, z);
   sp.scale.multiplyScalar(0.55);
   uiScene.add(sp);
+  // game-table labels keep their own size but join the de-cluttering (and can be tapped)
+  sp.userData.ratio = sp.scale.x / sp.scale.y;
+  sp.userData.fixed = sp.scale.y;
+  labels.push({ sprite: sp, pos: sp.position });
   scene.add(g);
   kiosks.push({ pos: g.position, label, ring });
 }
@@ -1002,10 +1006,11 @@ function tick() {
     for (const { l, d } of order) {
       l.rect = null;
       const dc = Math.hypot(l.pos.x - p.x, l.pos.z - p.z);
-      const s = Math.max(1.6, dc * 0.06);
+      const fixed = l.sprite.userData.fixed as number | undefined;
+      const s = fixed ?? Math.max(1.6, dc * 0.06);
       const ratio = l.sprite.userData.ratio as number;
       l.sprite.scale.set(ratio * s, s, 1);
-      if (dc >= 110 || shown.length - uiRects.length >= 9) { l.sprite.visible = false; continue; }
+      if (dc >= (fixed ? 40 : 110) || shown.length - uiRects.length >= 9) { l.sprite.visible = false; continue; }
       const q = l.pos.clone().project(camera);
       if (q.z > 1 || q.z < -1) { l.sprite.visible = false; continue; }
       const cx = (q.x * 0.5 + 0.5) * W, cy = (-q.y * 0.5 + 0.5) * H;
