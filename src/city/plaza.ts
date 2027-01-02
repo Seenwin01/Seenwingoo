@@ -1,3 +1,4 @@
+import { adAtlas, ADS, BLADES } from './billboards';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CollisionGrid, hash01, isWallOutline, MeshBuilder, pointInRing, type BuiltCity, type CityData } from './cityGeometry';
@@ -32,7 +33,7 @@ export interface Town {
   /** the gate opening on the wall's centre line, and the plaza's direction away from it */
   gate: { x: number; z: number; nx: number; nz: number } | null;
   inPlaza(x: number, z: number): boolean;
-  stats: { facades: number; poles: number; pigeons: number; flying: () => number; birds: () => number[][] };
+  stats: { facades: number; billboards: number; blades: number; poles: number; pigeons: number; flying: () => number; birds: () => number[][] };
 }
 
 // ---------------------------------------------------------------------------
@@ -319,6 +320,11 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
   // ---- shophouse fronts -----------------------------------------------------
   const centre = gate ? new THREE.Vector2(gate[0], gate[1]) : spawnHint.clone();
   const facadeMb = new MeshBuilder(1), signMb = new MeshBuilder(1), awnMb = new MeshBuilder(1), acMb = new MeshBuilder(1);
+  // billboards on upper floors and vertical blade signs (fictional brands, billboards.ts)
+  const adMb = new MeshBuilder(1);
+  const ads = adAtlas();
+  let billboards = 0, blades = 0;
+  const frameCol = new THREE.Color('#2b2d30');
   let facades = 0;
   const awningCols = ['#2f7d4f', '#b23a2e', '#1f5f99', '#d98c1f', '#e6e1d3', '#6b3f8c'].map((c) => new THREE.Color(c));
   // ---- depth on the fronts: pilasters, window hoods/sills, balconies, roof parapets, water tanks ----
@@ -429,9 +435,29 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
         if (rnd(seed + b * 11) < 0.55 && f.h > 3.5) {
           wallQuad(signMb, p0, p1, nrm, 2.98, 3.6, 0.08, signUV(Math.floor(rnd(seed + b * 13) * SIGNS.length)));
         }
+        // a vertical blade sign on the pilaster at the start of this bay (Chinese-Thai shophouse style)
+        if (b > 0 && floors >= 2 && f.h > 6.6 && rnd(seed + b * 71) < 0.14) {
+          const w0 = V(x0, 0, z0).addScaledVector(dir, b * bw);
+          const a0 = w0.clone().addScaledVector(nrm, 0.18), a1 = w0.clone().addScaledVector(nrm, 0.98);
+          const [u0, v0, u1, v1] = ads.bladeUV(Math.floor(rnd(seed + b * 73) * BLADES.length));
+          const y0 = 3.9, y1 = Math.min(f.h - 0.3, 6.5);
+          const white = new THREE.Color(1, 1, 1);
+          adMb.quad(V(a0.x, y0, a0.z), V(a1.x, y0, a1.z), V(a1.x, y1, a1.z), V(a0.x, y1, a0.z), dir, white, [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
+          adMb.quad(V(a1.x, y0, a1.z), V(a0.x, y0, a0.z), V(a0.x, y1, a0.z), V(a1.x, y1, a1.z), dir.clone().negate(), white, [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]);
+          wallBox(x0, z0, dir, nrm, b * bw - 0.03, b * bw + 0.03, 0.1, 1.0, y1, y1 + 0.06, frameCol);
+          blades++;
+        }
         // upper floors: windows, some with an AC unit below
         for (let fl = 1; fl < floors; fl++) {
           const y = fl * 3.2;
+          // now and then this floor of the bay carries a billboard instead of a window (more often at the top)
+          if (bw > 2.4 && rnd(seed + b * 61 + fl * 13) < (fl === floors - 1 ? 0.24 : 0.1)) {
+            const q0 = V(x0, 0, z0).addScaledVector(dir, s0 + 0.05), q1 = V(x0, 0, z0).addScaledVector(dir, s1 - 0.05);
+            wallBox(x0, z0, dir, nrm, s0, s1, 0, 0.09, y + 0.45, y + 2.75, frameCol);
+            wallQuad(adMb, q0, q1, nrm, y + 0.55, y + 2.65, 0.1, ads.adUV(Math.floor(rnd(seed + b * 67 + fl) * ADS.length)));
+            billboards++;
+            continue;
+          }
           const w = Math.min(1.7, bw - 0.9);
           const c0 = (s0 + s1) / 2 - w / 2;
           const q0 = V(x0, 0, z0).addScaledVector(dir, c0), q1 = V(x0, 0, z0).addScaledVector(dir, c0 + w);
@@ -482,7 +508,9 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
   const awnMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: awnTex, roughness: 0.85, side: THREE.DoubleSide });
   awnMat.userData.noWet = true;
   const acMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 });
-  for (const [mb, mat] of [[facadeMb, facadeMat], [signMb, signMat], [awnMb, awnMat], [acMb, acMat]] as const) {
+  const adMat = new THREE.MeshStandardMaterial({ map: ads.tex, roughness: 0.5, emissive: '#ffffff', emissiveMap: ads.tex, emissiveIntensity: 0.04 });
+  adMat.userData.noWet = true;
+  for (const [mb, mat] of [[facadeMb, facadeMat], [signMb, signMat], [awnMb, awnMat], [acMb, acMat], [adMb, adMat]] as const) {
     if (mb.empty) continue;
     const mesh = new THREE.Mesh(mb.build(), mat);
     mesh.castShadow = high && mat !== facadeMat;
@@ -626,6 +654,7 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
     setNight: (k) => {
       facadeMat.emissiveIntensity = k * 1.1;
       signMat.emissiveIntensity = k * 0.55;
+      adMat.emissiveIntensity = 0.04 + k * 0.6;
       if (bulbMat) bulbMat.emissiveIntensity = k * 6;
       if (poolMat) poolMat.opacity = k * 0.75;
     },
@@ -633,7 +662,7 @@ export function dressTown(data: CityData, city: BuiltCity, grid: CollisionGrid, 
     shopFronts,
     gate: gateInfo,
     inPlaza: (x, z) => inPlaza(x, z),
-    stats: { facades, poles: poles.length, pigeons: flock?.count ?? 0, flying: () => flock?.flying() ?? 0, birds: () => flock?.birds() ?? [] },
+    stats: { facades, billboards, blades, poles: poles.length, pigeons: flock?.count ?? 0, flying: () => flock?.flying() ?? 0, birds: () => flock?.birds() ?? [] },
   };
 }
 

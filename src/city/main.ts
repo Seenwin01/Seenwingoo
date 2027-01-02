@@ -1297,7 +1297,7 @@ async function start() {
   traffic.signals = signals;
   crowd.crossOk = (x, z) => signals!.pedOk(x, z);
   // Thai street-name signs at the junctions (from the map's road names)
-  const signs = buildStreetSigns(data, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high' ? 12 : 8);
+  const signs = buildStreetSigns(data, town.gate ? new THREE.Vector2(town.gate.x, town.gate.z) : new THREE.Vector2(spawn.x, spawn.y), quality === 'high' ? 22 : 12);
   signs.group.name = 'ป้ายถนน (signs)'; scene.add(signs.group);
   if (DEBUG) (window as unknown as Record<string, unknown>).__citySigns = signs.count;
   if (DEBUG) (window as unknown as Record<string, unknown>).__citySignals = () => signals?.stats();

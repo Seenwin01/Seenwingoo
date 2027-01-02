@@ -8,6 +8,7 @@
  */
 import * as THREE from 'three';
 import type { CityData } from './cityGeometry';
+import { bladeTexture, shortEn, shortTh } from './signs';
 
 interface Junction {
   x: number; z: number; r: number;
@@ -22,6 +23,8 @@ interface Junction {
 const GREEN = 14, AMBER = 3, ALLRED = 1.5, CYCLE = 2 * (GREEN + AMBER + ALLRED);
 
 export class Signals {
+  /** mast-arm street-name blades placed */
+  named = 0;
   readonly group = new THREE.Group();
   private js: Junction[] = [];
   private t = 0;
@@ -79,7 +82,28 @@ export class Signals {
     const headMat = new THREE.MeshStandardMaterial({ color: '#15171a', roughness: 0.5 });
     const lampMat = (c: string) => new THREE.MeshStandardMaterial({ color: '#222', emissive: c, emissiveIntensity: 0, roughness: 0.3 });
     const poleGeo = new THREE.CylinderGeometry(0.07, 0.09, 4.2, 8).translate(0, 2.1, 0);
-    const armGeo = new THREE.CylinderGeometry(0.05, 0.05, 1.6, 6).rotateZ(Math.PI / 2);
+    // a mast arm long enough to reach over the first lane, carrying the cross-street name blade
+    const armGeo = new THREE.CylinderGeometry(0.05, 0.05, 3.0, 6).rotateZ(Math.PI / 2);
+    const bladeGeo = new THREE.PlaneGeometry(1.7, 0.42);
+    const bladeBack = new THREE.MeshStandardMaterial({ color: '#2f3338', roughness: 0.6, metalness: 0.4 });
+    // the name of the road leaving the junction in direction ang (nearest named vehicle road 5–12 m out)
+    const nameAt = (x: number, z: number, ang: number): [string, string] | null => {
+      if (!data.rn || data.rn.length !== data.r.length) return null;
+      const px = x + Math.sin(ang) * 9, pz = z + Math.cos(ang) * 9;
+      let best = 6, nm = '';
+      data.r.forEach(([l, , k], ri) => {
+        if (k === 2 || !data.rn![ri]) return;
+        for (let i = 0; i < l.length - 2; i += 2) {
+          const ax = l[i], az = l[i + 1], dx = l[i + 2] - ax, dz = l[i + 3] - az, L2 = dx * dx + dz * dz || 1e-9;
+          const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / L2));
+          const d = Math.hypot(ax + dx * t - px, az + dz * t - pz);
+          if (d < best) { best = d; nm = data.rn![ri]; }
+        }
+      });
+      if (!nm) return null;
+      const [th, en] = nm.split('|');
+      return th || en ? [th ? shortTh(th) : '', en ? shortEn(en) : ''] : null;
+    };
     const headGeo = new THREE.BoxGeometry(0.34, 1.0, 0.26);
     const lampGeo = new THREE.SphereGeometry(0.11, 10, 8);
     const visorGeo = new THREE.CylinderGeometry(0.15, 0.15, 0.18, 10, 1, true, 0, Math.PI).rotateX(Math.PI / 2);
@@ -132,9 +156,22 @@ export class Signals {
         pole.position.copy(base);
         pole.rotation.y = ang; // head faces outward along the arm, towards oncoming traffic
         pole.add(new THREE.Mesh(poleGeo, poleMat));
+        const armSide = Math.sign((lx * Math.cos(ang) - lz * Math.sin(ang)) * -1) || 1;
         const arm = new THREE.Mesh(armGeo, poleMat);
-        arm.position.set(0.8 * (lx * Math.cos(ang) - lz * Math.sin(ang)) * -1, 4.1, 0);
+        arm.position.set(1.5 * armSide, 4.1, 0);
         pole.add(arm);
+        // the street being crossed: the arm closest to perpendicular to this approach
+        let cross = ang, bestDot = 2;
+        for (const a2 of c.arms) { const dd = Math.abs(Math.cos(a2 - ang)); if (dd < bestDot) { bestDot = dd; cross = a2; } }
+        const nm = bestDot < 0.6 ? nameAt(c.x, c.z, cross) : null;
+        if (nm) {
+          const blade = new THREE.Mesh(bladeGeo, new THREE.MeshStandardMaterial({ map: bladeTexture(nm[0], nm[1]), roughness: 0.45 }));
+          blade.position.set(2.0 * armSide, 4.5, 0.03);
+          const back = new THREE.Mesh(bladeGeo, bladeBack);
+          back.position.set(2.0 * armSide, 4.5, -0.01); back.rotation.y = Math.PI;
+          pole.add(blade, back);
+          this.named++;
+        }
         const head = new THREE.Group();
         head.position.set(0, 3.2, 0.12);
         head.add(new THREE.Mesh(headGeo, headMat));
