@@ -1,5 +1,6 @@
 // Cloudflare Worker port of server.ts (Express + ws) — same room logic and wire protocol.
 // All rooms live in one Durable Object ("lobby"), mirroring the single in-memory Node process.
+import { citySocket } from './cityroom';
 import { DurableObject } from 'cloudflare:workers';
 import type { Color, PieceSymbol, Square } from 'chess.js';
 import { BoardGameSession } from '../src/engine/boardSession';
@@ -794,6 +795,12 @@ export class Lobby extends DurableObject<Env> {
     const url = new URL(request.url);
     if (url.pathname === '/api/lb') return this.leaderboard(request, url);
     if (url.pathname === '/api/save') return this.citySave(request, url);
+    if (url.pathname === '/ws-city' && request.headers.get('Upgrade') === 'websocket') {
+      const pair = new WebSocketPair();
+      pair[1].accept();
+      citySocket(pair[1], url.searchParams.get('zone') ?? 'thaphae');
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
     if (url.pathname === '/ws-race' && request.headers.get('Upgrade') === 'websocket') {
       const pair = new WebSocketPair();
       pair[1].accept();
@@ -1002,6 +1009,11 @@ export default {
     }
     if (pathname === '/ws-race') {
       const stub = env.LOBBY.get(env.LOBBY.idFromName('race'));
+      return stub.fetch(request);
+    }
+    if (pathname === '/ws-city') {
+      // every district's shared room lives in one Durable Object, so invites and shards stay in one place
+      const stub = env.LOBBY.get(env.LOBBY.idFromName('city'));
       return stub.fetch(request);
     }
     if (pathname === '/ws' || pathname === '/api/health' || pathname === '/api/rooms') {
