@@ -17,6 +17,7 @@ import { installJobs2 } from './jobs2';
 import { installLife } from './life';
 import { cityFeel } from './events';
 import { SaveSystem, startZone, resumeFor } from './save';
+import { CityOnline } from './online';
 import { STREETS, buildStreetKit } from './streetkit';
 import { Fx } from './fx';
 import { CameraRig } from './camrig';
@@ -396,6 +397,8 @@ function labelAt(x: number, y: number) {
 function tapLabel(x: number, y: number) {
   const l = labelAt(x, y);
   if (!l) return;
+  const onTap = l.sprite.userData.onTap as (() => void) | undefined;
+  if (onTap) { onTap(); return; }
   const p = cat.root.position;
   const name = String(l.sprite.userData.text ?? '').trim();
   // a job / service point under the label (the board, the red-truck stop, the rooms office…)
@@ -535,6 +538,8 @@ let grid: CollisionGrid | null = null;
 let data: CityData | null = null;
 const labels: Array<{ sprite: THREE.Sprite; pos: THREE.Vector3; rect?: [number, number, number, number] | null }> = [];
 let uiRects: Array<[number, number, number, number]> = [], uiRectsAt = -1e9;
+let online: CityOnline | null = null;
+let lastSpeed = 0;
 let nearKiosk: Kiosk | null = null;
 
 function tryEnter() {
@@ -561,6 +566,17 @@ function stackHud() {
     if (el.style.top !== top) el.style.top = top;
     const h = el.getBoundingClientRect().height;
     if (h > 0) y += h + 6;
+  }
+  // the minimap sits below the right-hand toolbar, however many rows it wraps to
+  const mm = document.getElementById('minimap'), act = document.getElementById('actions');
+  if (mm && act) {
+    const r = mm.getBoundingClientRect();
+    let bottom = 0;
+    for (const c of Array.from(act.children) as HTMLElement[]) {
+      const b = c.getBoundingClientRect();
+      if (b.width > 0 && b.right > r.left - 4) bottom = Math.max(bottom, b.bottom);
+    }
+    if (bottom > 0) { const top = Math.round(bottom + 6) + 'px'; if (mm.style.top !== top) mm.style.top = top; }
   }
 }
 window.addEventListener('resize', stackHud);
@@ -941,9 +957,11 @@ function tick() {
     nearDrum = !nearKiosk && Math.hypot(park.drum.x - p.x, park.drum.y - p.z) < 1.7;
   }
   games?.update(dt, { pos: p, airborne, catY, heading });
+  lastSpeed = moved;
   jobs?.update(dt, { pos: p, airborne, crouch: stalking, heading, speed: moved });
   life?.update(dt, p, airborne);
   saver?.update(realDt);
+  online?.update(realDt);
   for (const k of kits) k.update();
   // business game: run any game hours that passed, the shop front the cat stands at
   if (business && bizUi) {
@@ -1000,7 +1018,7 @@ function tick() {
       uiRectsAt = nowMs;
       const cr = canvas.getBoundingClientRect();
       uiRects = [...document.querySelectorAll<HTMLElement>('.panel, .btn, #mini, #minimap, #joy, #prompt')]
-        .filter((e) => e.offsetWidth > 0 && getComputedStyle(e).visibility !== 'hidden')
+        .filter((e) => { if (e.offsetWidth === 0) return false; const cs = getComputedStyle(e); return cs.visibility !== 'hidden' && Number(cs.opacity) > 0.05; })
         .map((e) => { const b = e.getBoundingClientRect(); return [b.left - cr.left, b.top - cr.top, b.right - cr.left, b.bottom - cr.top] as [number, number, number, number]; })
         .filter(([a0, b0, a1, b1]) => a1 - a0 < W * 0.9 || b1 - b0 < H * 0.5);
     }
@@ -1352,6 +1370,22 @@ async function start() {
   }
   // 💾 saving: the cat's district + spot every few seconds; cloud / file saves from the menu
   saver = new SaveSystem(AREA, () => ({ x: cat.root.position.x, z: cat.root.position.z, h: heading }), (html) => (jobs ? jobs.toast(html, 2.6) : bizUi?.toast(html, 2.6)));
+  // shared city: other players' cats, chat, emotes and race invites (online.ts / worker/cityroom.ts)
+  try {
+    const g3 = games;
+    online = new CityOnline({
+      scene, uiScene, zone: AREA, ground: (x, z) => groundAt(x, z), high: quality === 'high',
+      me: () => ({ x: cat.root.position.x, z: cat.root.position.z, h: heading, s: airborne ? 3 : Math.min(12, lastSpeed), y: catY }),
+      coat: () => cat.coat.id,
+      name: () => { try { return JSON.parse(localStorage.getItem('city_racer_name') ?? '""') || 'แมว'; } catch { return 'แมว'; } },
+      label: (text, bg) => textSprite(text, { size: 34, fg: bg === '#ffffff' ? '#1b1b1b' : '#ffffff', bg }),
+      addTag: (sprite, onTap) => { sprite.userData.onTap = onTap; labels.push({ sprite, pos: sprite.position }); },
+      removeTag: (sprite) => { const k = labels.findIndex((l) => l.sprite === sprite); if (k >= 0) labels.splice(k, 1); },
+      toast: (html, secs = 2.4) => (jobs ? jobs.toast(html, secs) : bizUi?.toast(html, secs)),
+      race: (code) => { if (!g3) return; g3.connect(code); g3.openOnline(); },
+    });
+    if (DEBUG) (window as unknown as Record<string, unknown>).__cityOnline = online;
+  } catch (e) { console.warn('online unavailable', e); online = null; }
   if (DEBUG) (window as unknown as Record<string, unknown>).__citySave = saver;
   {
     const r = resumeFor(AREA);

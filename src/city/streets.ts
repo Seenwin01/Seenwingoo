@@ -84,7 +84,8 @@ export function buildStreetDetails(data: CityData, grid: CollisionGrid, town: To
   const concrete = new THREE.Color(0.46, 0.45, 0.42), black = new THREE.Color(0.08, 0.08, 0.08), kerbWhite = new THREE.Color(0.78, 0.78, 0.74);
   const paveCol = new THREE.Color(0.36, 0.345, 0.32);
   const ironCol = new THREE.Color(0.16, 0.15, 0.14);
-  const Y_PAINT = 0.108, Y_KERB = 0.14, Y_PAVE = 0.11;
+  // kerb and footpath stand ~14 cm above the road surface, as Thai kerbs do, so the step reads in 3D
+  const Y_PAINT = 0.108, Y_KERB = 0.2, Y_PAVE = 0.195;
   const paveCells = new Set<string>();
   const markPave = (px: number, pz: number, dx: number, dz: number, pw: number) => {
     for (let a = -0.5; a <= 0.5; a += 0.5) for (let b = -pw / 2; b <= pw / 2; b += 0.4) {
@@ -94,11 +95,14 @@ export function buildStreetDetails(data: CityData, grid: CollisionGrid, town: To
   };
   let crossings = 0, manholes = 0, kerbM = 0, centreM = 0;
 
-  const addKerbSide = (x0: number, z0: number, x1: number, z1: number, c: THREE.Color) => {
-    // vertical face of the kerb facing the road
-    const p = [[x0, 0.06, z0], [x1, 0.06, z1], [x1, Y_KERB, z1], [x0, Y_KERB, z0]];
-    for (const i of [0, 1, 2, 0, 2, 3]) { kerbSide.push(...p[i]); kerbSideCol.push(c.r * 0.85, c.g * 0.85, c.b * 0.85); }
+  const addKerbSide = (x0: number, z0: number, x1: number, z1: number, c: THREE.Color, y0 = 0.06, y1 = Y_KERB, shade = 0.85) => {
+    // vertical face: the kerb facing the road, or the back edge of a footpath standing on open ground
+    const p = [[x0, y0, z0], [x1, y0, z1], [x1, y1, z1], [x0, y1, z0]];
+    for (const i of [0, 1, 2, 0, 2, 3]) { kerbSide.push(...p[i]); kerbSideCol.push(c.r * shade, c.g * shade, c.b * shade); }
   };
+  /** on the carriageway of a vehicle road (footways don't count: the footpath may run over them) */
+  const onCar = (x: number, z: number) => grid.intoRoad(x, z) > -0.05;
+  let paveM = 0, paveGaps = 0;
 
   data.r.forEach(([line, width, kind], ri) => {
     if (kind === 2) return;
@@ -124,7 +128,7 @@ export function buildStreetDetails(data: CityData, grid: CollisionGrid, town: To
       for (let s = step / 2; s < len; s += step) {
         const x = ax + dx * s, z = az + dz * s;
         const atJ = nearJunction(x, z, ri, width, 1.5);
-        const nearGate = Math.hypot(x - centre.x, z - centre.y) < 200;
+        const nearGate = Math.hypot(x - centre.x, z - centre.y) < 250;
         // --- lane markings (main roads)
         if (major && !atJ && !grid.inWater(x, z)) {
           if (width >= 9) {
@@ -140,23 +144,44 @@ export function buildStreetDetails(data: CityData, grid: CollisionGrid, town: To
           }
           for (const side of [1, -1]) paint.rect(x + nx * side * (hw - 0.35), z + nz * side * (hw - 0.35), dx, dz, step / 2, 0.05, Y_PAINT, white);
         }
-        // --- kerbs + pavement (main and minor roads, not service lanes, not over bridges)
-        if ((kind === 0 || kind === 1) && !atJ && !grid.inWater(x, z) && nearGate) {
+        // --- kerbs + footpath (main and minor roads, not service lanes, not over water)
+        // The kerb runs right up to the edge of a crossing road (not stopping metres short of the junction), and the
+        // footpath fills the ground from the kerb to the shop fronts — up to 3.2 m — so it reads as one continuous
+        // raised strip instead of broken slabs.
+        if ((kind === 0 || kind === 1) && !grid.inWater(x, z) && nearGate) {
           const paintedKerb = nearJunction(x, z, ri, width, 9);
+          const lift = (ri % 4) * 0.0012; // overlapping strips of two roads at a corner don't flicker
           for (const side of [1, -1]) {
             const kx = x + nx * side * (hw + 0.1), kz = z + nz * side * (hw + 0.1);
-            if (grid.blocked(kx, kz, 0) || grid.onRoad(kx + nx * side * 0.4, kz + nz * side * 0.4)) continue;
+            if (onCar(kx + nx * side * 0.12, kz + nz * side * 0.12) || grid.blocked(kx, kz, 0)) continue;
             const c = paintedKerb ? (Math.floor(s + i * 3) % 2 === 0 ? black : kerbWhite) : concrete;
-            kerbTop.rect(kx, kz, dx, dz, step / 2, 0.11, Y_KERB, c);
-            addKerbSide(kx - dx * step / 2 - nx * side * 0.11, kz - dz * step / 2 - nz * side * 0.11, kx + dx * step / 2 - nx * side * 0.11, kz + dz * step / 2 - nz * side * 0.11, c);
+            kerbTop.rect(kx, kz, dx, dz, step / 2 + 0.02, 0.11, Y_KERB + lift, c);
+            addKerbSide(kx - dx * (step / 2 + 0.02) - nx * side * 0.11, kz - dz * (step / 2 + 0.02) - nz * side * 0.11, kx + dx * (step / 2 + 0.02) - nx * side * 0.11, kz + dz * (step / 2 + 0.02) - nz * side * 0.11, c);
             kerbM += step;
-            // pavement behind the kerb, where it is free ground
-            const pw = 1.6;
-            const px = x + nx * side * (hw + 0.2 + pw / 2), pz = z + nz * side * (hw + 0.2 + pw / 2);
-            if (!grid.blocked(px, pz, 0.3) && !grid.onRoad(px, pz) && !(town?.inPlaza(px, pz))) {
-              const t = 0.84 + ((Math.floor(s / 1.0) * 7 + i * 3) % 5) * 0.06 + (rng() < 0.08 ? -0.15 : 0); // slab to slab tone, a few stained ones
-              pave.rect(px, pz, dx, dz, step / 2, pw / 2, Y_PAVE, paveCol.clone().multiplyScalar(t));
-              markPave(px, pz, dx, dz, pw);
+            markPave(kx, kz, dx, dz, 0.2);
+            // how far the footpath can reach: stop at a building, another road, the plaza, or 3.2 m
+            const d0 = hw + 0.2;
+            let w = 0, stop: 'wall' | 'road' | 'open' = 'open';
+            for (let d = 0.25; d <= 3.2 + 1e-6; d += 0.25) {
+              const qx = x + nx * side * (d0 + d), qz = z + nz * side * (d0 + d);
+              if (grid.blocked(qx, qz, 0.05)) { stop = 'wall'; break; }
+              if (onCar(qx, qz) || town?.inPlaza(qx, qz)) { stop = 'road'; break; }
+              w = d;
+            }
+            if (w < 0.5) { paveGaps++; continue; }
+            if (stop === 'wall') w += 0.15; // tuck under the shop front so no sliver of road shows
+            const px = x + nx * side * (d0 + w / 2), pz = z + nz * side * (d0 + w / 2);
+            const t = 0.9 + ((Math.floor(s / 1.0) * 7 + i * 3) % 5) * 0.025 + (rng() < 0.06 ? -0.1 : 0); // gentle slab to slab tone, a few stained ones
+            const col = paveCol.clone().multiplyScalar(t);
+            pave.rect(px, pz, dx, dz, step / 2 + 0.02, w / 2 + 0.02, Y_PAVE + lift, col);
+            // joint line between slabs every metre: a thin darker band across the path
+            pave.rect(x + dx * (step / 2) + nx * side * (d0 + w / 2), z + dz * (step / 2) + nz * side * (d0 + w / 2), nx, nz, w / 2, 0.025, Y_PAVE + lift + 0.001, col.clone().multiplyScalar(0.72));
+            markPave(px, pz, dx, dz, w);
+            paveM += step;
+            if (stop === 'open') {
+              // back edge standing on open ground: show the slab's thickness
+              const ox = x + nx * side * (d0 + w + 0.02), oz = z + nz * side * (d0 + w + 0.02);
+              addKerbSide(ox - dx * (step / 2 + 0.02), oz - dz * (step / 2 + 0.02), ox + dx * (step / 2 + 0.02), oz + dz * (step / 2 + 0.02), col, 0.0, Y_PAVE + lift, 0.7);
             }
           }
         }
@@ -438,5 +463,5 @@ export function buildStreetDetails(data: CityData, grid: CollisionGrid, town: To
     if (grid.onRoad(x, z)) return 0.08;
     return 0.02;
   };
-  return { group, ground, setWet, stats: { crossings, manholes, kerb: Math.round(kerbM), puddles: puddleSpots.length, wear, arrows, stopLines, yellowCentre: Math.round(centreM) } };
+  return { group, ground, setWet, stats: { crossings, manholes, kerb: Math.round(kerbM), pave: Math.round(paveM), paveGaps, puddles: puddleSpots.length, wear, arrows, stopLines, yellowCentre: Math.round(centreM) } };
 }

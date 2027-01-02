@@ -1,4 +1,10 @@
 import { Howler } from 'howler';
+
+/** setTargetAtTime that ignores NaN/Infinity (a bad speed or distance would otherwise throw every frame) */
+/** a finite number or the fallback */
+const fin = (v: number, d = 0) => (Number.isFinite(v) ? v : d);
+function safeTarget(p: AudioParam, v: number, t: number, k: number) { if (Number.isFinite(v) && Number.isFinite(t)) p.setTargetAtTime(v, t, k); }
+
 /*
  * City soundscape, synthesised with the Web Audio API (no audio files to download).
  *  - distant traffic rumble (filtered noise with slow swells), quieter at night
@@ -87,14 +93,14 @@ export class CitySound {
   setEngine(v: { kind: string; dist: number; speed: number; pan?: number } | null) {
     if (!this.ctx || !this.engOsc || !this.engAm) return;
     const t = this.ctx.currentTime;
-    if (!v) { this.engGain.gain.setTargetAtTime(0, t, 0.3); return; }
+    if (!v) { safeTarget(this.engGain.gain, 0, t, 0.3); return; }
     const base = v.kind === 'tuktuk' ? 52 : v.kind === 'scooter' ? 95 : v.kind === 'songthaew' ? 36 : 42;
-    this.engOsc.frequency.setTargetAtTime(base + v.speed * (v.kind === 'scooter' ? 9 : 5), t, 0.2);
-    this.engAm.frequency.setTargetAtTime(v.kind === 'tuktuk' ? 21 : v.kind === 'scooter' ? 30 : 0, t, 0.2);
-    this.engFilter.frequency.setTargetAtTime(v.kind === 'scooter' ? 1400 : 700, t, 0.2);
+    safeTarget(this.engOsc.frequency, base + v.speed * (v.kind === 'scooter' ? 9 : 5), t, 0.2);
+    safeTarget(this.engAm.frequency, v.kind === 'tuktuk' ? 21 : v.kind === 'scooter' ? 30 : 0, t, 0.2);
+    safeTarget(this.engFilter.frequency, v.kind === 'scooter' ? 1400 : 700, t, 0.2);
     const vol = 0.13 / (1 + v.dist / 5) * (0.5 + Math.min(1, v.speed / 6) * 0.5);
-    this.engGain.gain.setTargetAtTime(v.dist < 60 ? vol : 0, t, 0.25);
-    if (this.engPan && v.pan !== undefined) this.engPan.pan.setTargetAtTime(Math.max(-0.9, Math.min(0.9, v.pan)), t, 0.1);
+    safeTarget(this.engGain.gain, v.dist < 60 ? vol : 0, t, 0.25);
+    if (this.engPan && v.pan !== undefined) safeTarget(this.engPan.pan, Math.max(-0.9, Math.min(0.9, v.pan)), t, 0.1);
   }
 
   horn(kind: string, dist: number, pan = 0) {
@@ -106,9 +112,9 @@ export class CitySound {
     g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + 0.02);
     g.gain.setValueAtTime(vol, t + 0.32); g.gain.linearRampToValueAtTime(0, t + 0.4);
     const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 2200;
-    for (const fr of [f1, f2]) { const o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = fr; o.connect(f); o.start(t); o.stop(t + 0.42); }
+    for (const fr of [f1, f2]) { const o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = fin(fr, 440); o.connect(f); o.start(t); o.stop(t + 0.42); }
     const pn = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
-    if (pn) { pn.pan.value = Math.max(-0.9, Math.min(0.9, pan)); f.connect(g).connect(pn).connect(this.master); } else f.connect(g).connect(this.master);
+    if (pn) { pn.pan.value = fin(Math.max(-0.9, Math.min(0.9, pan))); f.connect(g).connect(pn).connect(this.master); } else f.connect(g).connect(this.master);
   }
 
   /** a dog's bark: two quick rough barks, panned to where the dog is */
@@ -118,7 +124,7 @@ export class CitySound {
     const vol = 0.16 / (1 + dist / 6);
     const pn = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
     const out = ctx.createGain(); out.gain.value = 1;
-    if (pn) { pn.pan.value = Math.max(-0.9, Math.min(0.9, pan)); out.connect(pn).connect(this.master); } else out.connect(this.master);
+    if (pn) { pn.pan.value = fin(Math.max(-0.9, Math.min(0.9, pan))); out.connect(pn).connect(this.master); } else out.connect(this.master);
     for (const dt of [0, 0.22]) {
       const t = t0 + dt;
       const o = ctx.createOscillator(); o.type = 'sawtooth';
@@ -139,7 +145,7 @@ export class CitySound {
   setMuted(m: boolean) {
     this.muted = m;
     Howler.mute(m);
-    if (this.ctx) this.master.gain.setTargetAtTime(m ? 0 : 0.9, this.ctx.currentTime, 0.1);
+    if (this.ctx) safeTarget(this.master.gain, m ? 0 : 0.9, this.ctx.currentTime, 0.1);
   }
 
   private loopNoise() {
@@ -194,7 +200,7 @@ export class CitySound {
     const ctx = this.ctx!;
     const f = 196;
     for (const [mul, amp] of [[1, 0.05], [2.76, 0.025], [5.4, 0.014], [8.93, 0.008]]) {
-      const o = ctx.createOscillator(); o.frequency.value = f * mul;
+      const o = ctx.createOscillator(); o.frequency.value = fin(f * mul, 440);
       const g = ctx.createGain();
       this.env(g, t, amp, 0.005, 5 / Math.sqrt(mul));
       o.connect(g).connect(this.master);
@@ -246,7 +252,7 @@ export class CitySound {
   drum(strength = 1, pan = 0) {
     if (!this.ctx) return;
     const ctx = this.ctx, t = ctx.currentTime;
-    const out = ctx.createStereoPanner(); out.pan.value = pan; out.connect(this.master);
+    const out = ctx.createStereoPanner(); out.pan.value = fin(pan); out.connect(this.master);
     const o = ctx.createOscillator(); o.type = 'sine';
     o.frequency.setValueAtTime(95, t); o.frequency.exponentialRampToValueAtTime(48, t + 0.35);
     const g = ctx.createGain(); this.env(g, t, 0.5 * strength, 0.004, 0.6);
@@ -255,7 +261,7 @@ export class CitySound {
     const d = buf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length) ** 3;
     n.buffer = buf;
     const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 700; bp.Q.value = 0.8;
-    const g2 = ctx.createGain(); g2.gain.value = 0.25 * strength;
+    const g2 = ctx.createGain(); g2.gain.value = fin(0.25 * strength);
     n.connect(bp).connect(g2).connect(out); n.start(t);
   }
 
@@ -286,7 +292,7 @@ export class CitySound {
       src.connect(bp).connect(bp2).connect(out).connect(this.murmur).connect(this.master);
       am.start();
     }
-    this.murmur.gain.setTargetAtTime(Math.min(1, level) * 0.2, ctx.currentTime, 0.6);
+    safeTarget(this.murmur.gain, Math.min(1, level) * 0.2, ctx.currentTime, 0.6);
   }
 
   /** pedestrian-crossing beep (one short pip; call it in a rhythm while the green figure shows) */
@@ -298,7 +304,7 @@ export class CitySound {
     const g = ctx.createGain();
     this.env(g, t, 0.05 * vol, 0.003, 0.05);
     const pn = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
-    if (pn) { pn.pan.value = Math.max(-0.9, Math.min(0.9, pan)); o.connect(f).connect(g).connect(pn).connect(this.master); } else o.connect(f).connect(g).connect(this.master);
+    if (pn) { pn.pan.value = fin(Math.max(-0.9, Math.min(0.9, pan))); o.connect(f).connect(g).connect(pn).connect(this.master); } else o.connect(f).connect(g).connect(this.master);
     o.start(t); o.stop(t + 0.08);
   }
 
@@ -318,7 +324,7 @@ export class CitySound {
       src.connect(this.windFilter).connect(this.windGain).connect(this.master);
       lfo.start();
     }
-    this.windGain.gain.setTargetAtTime(Math.min(1, k) * 0.07, ctx.currentTime, 1.2);
+    safeTarget(this.windGain.gain, Math.min(1, k) * 0.07, ctx.currentTime, 1.2);
   }
 
   /** coins on the counter */
@@ -326,7 +332,7 @@ export class CitySound {
     if (!this.ctx) return;
     const ctx = this.ctx, t = ctx.currentTime;
     for (const [dt, f] of [[0, 1760], [0.07, 2350]]) {
-      const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = f;
+      const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = fin(f, 440);
       const g = ctx.createGain();
       this.env(g, t + dt, 0.07, 0.002, 0.25);
       o.connect(g).connect(this.master);
@@ -352,7 +358,7 @@ export class CitySound {
     if (!this.ctx) return;
     const ctx = this.ctx, t = ctx.currentTime;
     [523, 587, 659, 784, 880, 1047].forEach((f, i) => {
-      const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = f;
+      const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = fin(f, 440);
       const g = ctx.createGain();
       this.env(g, t + i * 0.11, 0.08, 0.004, i === 5 ? 0.9 : 0.3);
       o.connect(g).connect(this.master);
@@ -367,9 +373,9 @@ export class CitySound {
     if (t > this.swellAt) {
       // a car or songthaew passing somewhere: slow swell of the rumble
       this.swellAt = t + 2 + Math.random() * 4;
-      this.traffic.gain.setTargetAtTime(base * (0.7 + Math.random() * 0.8), t, 1.2);
+      safeTarget(this.traffic.gain, base * (0.7 + Math.random() * 0.8), t, 1.2);
     }
-    this.rainGain.gain.setTargetAtTime(rain * 0.32, t, 0.5);
+    safeTarget(this.rainGain.gain, rain * 0.32, t, 0.5);
     if (rain > 0.3 && t > this.nextDrip) { this.nextDrip = t + 0.05 + Math.random() * 0.25; this.drip(t); }
     if (time !== 'night' && rain < 0.3 && t > this.nextBird) {
       this.nextBird = t + (time === 'day' ? 0.8 : 2) + Math.random() * 3;
