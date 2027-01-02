@@ -92,7 +92,7 @@ export function buildStreetDetails(data: CityData, grid: CollisionGrid, town: To
       paveCells.add(Math.floor(x * 2) + ',' + Math.floor(z * 2));
     }
   };
-  let crossings = 0, manholes = 0, kerbM = 0;
+  let crossings = 0, manholes = 0, kerbM = 0, centreM = 0;
 
   const addKerbSide = (x0: number, z0: number, x1: number, z1: number, c: THREE.Color) => {
     // vertical face of the kerb facing the road
@@ -127,8 +127,17 @@ export function buildStreetDetails(data: CityData, grid: CollisionGrid, town: To
         const nearGate = Math.hypot(x - centre.x, z - centre.y) < 200;
         // --- lane markings (main roads)
         if (major && !atJ && !grid.inWater(x, z)) {
-          const dash = Math.floor((s + i * 7) / 3) % 2 === 0;
-          if (dash) paint.rect(x, z, dx, dz, step / 2, 0.07, Y_PAINT, width >= 10 ? yellow : white);
+          if (width >= 9) {
+            // wide two-way road: double solid yellow centre line (no overtaking)
+            for (const o of [-0.13, 0.13]) paint.rect(x + nx * o, z + nz * o, dx, dz, step / 2 + 0.01, 0.055, Y_PAINT, yellow);
+            centreM += step;
+          } else if (nearJunction(x, z, ri, width, 22)) {
+            // approaching a junction: solid white centre line
+            paint.rect(x, z, dx, dz, step / 2 + 0.01, 0.06, Y_PAINT, white);
+          } else {
+            const dash = Math.floor((s + i * 7) / 3) % 2 === 0;
+            if (dash) paint.rect(x, z, dx, dz, step / 2, 0.07, Y_PAINT, white);
+          }
           for (const side of [1, -1]) paint.rect(x + nx * side * (hw - 0.35), z + nz * side * (hw - 0.35), dx, dz, step / 2, 0.05, Y_PAINT, white);
         }
         // --- kerbs + pavement (main and minor roads, not service lanes, not over bridges)
@@ -175,6 +184,19 @@ export function buildStreetDetails(data: CityData, grid: CollisionGrid, town: To
     }
   });
 
+  // ---- lane arrows: a shaft and a chevron head, painted pointing along (ux, uz) ----------------
+  let arrows = 0, stopLines = 0;
+  const arrow = (cx: number, cz: number, ux: number, uz: number) => {
+    paint.rect(cx, cz, ux, uz, 1.1, 0.09, Y_PAINT + 0.001, white);
+    const tx = cx + ux * 1.35, tz = cz + uz * 1.35;
+    for (const sgn of [1, -1]) {
+      const a = Math.PI * 0.8 * sgn; // each arm swept back 36° from the point
+      const vx = ux * Math.cos(a) - uz * Math.sin(a), vz = ux * Math.sin(a) + uz * Math.cos(a);
+      paint.rect(tx + vx * 0.5, tz + vz * 0.5, vx, vz, 0.55, 0.1, Y_PAINT + 0.001, white);
+    }
+    arrows++;
+  };
+
   // ---- zebra crossings -----------------------------------------------------------------------
   const zebra = (cx: number, cz: number, dx: number, dz: number, width: number) => {
     // stripes run along the road direction, spread across it
@@ -182,22 +204,69 @@ export function buildStreetDetails(data: CityData, grid: CollisionGrid, town: To
     for (let t = -width / 2 + 0.6; t < width / 2 - 0.3; t += 1.0) paint.rect(cx + nx * t, cz + nz * t, dx, dz, 1.5, 0.25, Y_PAINT + 0.001, white);
     crossings++;
   };
-  data.r.forEach(([line, width, kind], ri) => {
-    if (kind !== 0 || width < 6) return;
-    const n = line.length / 2;
-    for (const [i, j] of [[0, 1], [n - 1, n - 2]]) {
-      const ex = line[i * 2], ez = line[i * 2 + 1];
-      if (Math.hypot(ex - centre.x, ez - centre.y) > 160) continue;
-      const r = junctionR(ex, ez, ri, 0);
-      if (!r) continue;
-      const qx = line[j * 2], qz = line[j * 2 + 1];
-      const L = Math.hypot(qx - ex, qz - ez);
-      if (L < r + 6) continue;
-      const dx = (qx - ex) / L, dz = (qz - ez) / L;
-      const back = r + 3;
-      zebra(ex + dx * back, ez + dz * back, dx, dz, width);
-    }
-  });
+  // Junctions: OSM roads usually pass THROUGH a junction (it is a middle vertex, not an end), and a refitted road
+  // can be split into pieces, so a junction is a point where at least three distinct road directions meet.
+  // Each vehicle road approaching one gets a zebra crossing, a stop line on its incoming half and lane arrows.
+  {
+    const JC = 8;
+    const vmap = new Map<string, Array<{ ri: number; i: number }>>();
+    data.r.forEach(([l, , k], ri) => {
+      if (k === 2) return;
+      for (let i = 0; i < l.length / 2; i++) {
+        const key = Math.floor(l[i * 2] / JC) + ',' + Math.floor(l[i * 2 + 1] / JC);
+        const a = vmap.get(key); if (a) a.push({ ri, i }); else vmap.set(key, [{ ri, i }]);
+      }
+    });
+    const done: Array<[number, number]> = [];
+    const arms = (x: number, z: number) => {
+      const out: number[] = [];
+      const cx = Math.floor(x / JC), cz = Math.floor(z / JC);
+      for (let a = cx - 1; a <= cx + 1; a++) for (let b = cz - 1; b <= cz + 1; b++) for (const { ri, i } of vmap.get(a + ',' + b) || []) {
+        const l = data.r[ri][0], n = l.length / 2;
+        if (Math.hypot(l[i * 2] - x, l[i * 2 + 1] - z) > 5) continue; // refitted roads no longer share the exact junction vertex
+        for (const j of [i - 1, i + 1]) {
+          if (j < 0 || j >= n) continue;
+          const ang = Math.atan2(l[j * 2] - l[i * 2], l[j * 2 + 1] - l[i * 2 + 1]);
+          if (!out.some((q) => Math.abs(Math.atan2(Math.sin(q - ang), Math.cos(q - ang))) < 0.5)) out.push(ang);
+        }
+      }
+      return out;
+    };
+    data.r.forEach(([line, width, kind], ri) => {
+      if (kind > 1 || width < 5) return;
+      const n = line.length / 2;
+      for (let i = 0; i < n; i++) {
+        const ex = line[i * 2], ez = line[i * 2 + 1];
+        if (Math.hypot(ex - centre.x, ez - centre.y) > 180) continue;
+        if (arms(ex, ez).length < 3) continue;
+        const r = Math.max(junctionR(ex, ez, ri, 0), width / 2 + 1);
+        for (const j of [i - 1, i + 1]) {
+          if (j < 0 || j >= n) continue;
+          const qx = line[j * 2], qz = line[j * 2 + 1];
+          const L = Math.hypot(qx - ex, qz - ez);
+          if (L < r + 7) continue;
+          const dx = (qx - ex) / L, dz = (qz - ez) / L;
+          // one set of markings per approach
+          const mx = ex + dx * (r + 3), mz = ez + dz * (r + 3);
+          if (done.some(([a, b]) => Math.hypot(a - mx, b - mz) < 6)) continue;
+          done.push([mx, mz]);
+          const back = r + 3;
+          zebra(ex + dx * back, ez + dz * back, dx, dz, width);
+          // traffic coming in drives on the left of its direction (−d): its half of the road is on side (dz, −dx)
+          const lx = dz, lz = -dx;
+          const hw = width / 2;
+          const sl = back + 2.3;
+          paint.rect(ex + dx * sl + lx * hw / 2, ez + dz * sl + lz * hw / 2, lx, lz, hw / 2 - 0.2, 0.2, Y_PAINT + 0.001, white);
+          stopLines++;
+          const lanes = Math.max(1, Math.round(hw / 3.2));
+          for (const at of [back + 7, back + 19]) {
+            if (at > L - 3) continue;
+            for (let k = 0; k < lanes; k++) arrow(ex + dx * at + lx * (hw / lanes) * (k + 0.5), ez + dz * at + lz * (hw / lanes) * (k + 0.5), -dx, -dz);
+          }
+        }
+      }
+    });
+  }
   // in front of the gate plaza: the crossing people use from the Tha Phae road side
   if (town?.plaza && town.gate) {
     const [pcx, pcz, pr] = town.plaza;
@@ -369,5 +438,5 @@ export function buildStreetDetails(data: CityData, grid: CollisionGrid, town: To
     if (grid.onRoad(x, z)) return 0.08;
     return 0.02;
   };
-  return { group, ground, setWet, stats: { crossings, manholes, kerb: Math.round(kerbM), puddles: puddleSpots.length, wear } };
+  return { group, ground, setWet, stats: { crossings, manholes, kerb: Math.round(kerbM), puddles: puddleSpots.length, wear, arrows, stopLines, yellowCentre: Math.round(centreM) } };
 }

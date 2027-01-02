@@ -1,16 +1,20 @@
 /**
  * Thai street-name signs at junctions near the gate, from the real OpenStreetMap road names:
  * a pole on the corner with one blade per street, parallel to it — Thai name on top ("ถนน" shortened
- * to "ถ."), English below — on green, printed on both faces.
+ * to "ถ."), English below — white on blue like Thai municipal street signs, printed on both faces.
+ * The same blades hang on the traffic-light mast arms (signals.ts), naming the street being crossed.
  */
 import * as THREE from 'three';
 import type { CityData } from './cityGeometry';
 
-function bladeTexture(th: string, en: string) {
+const bladeCache = new Map<string, THREE.CanvasTexture>();
+export function bladeTexture(th: string, en: string) {
+  const hit = bladeCache.get(th + '|' + en);
+  if (hit) return hit;
   const c = document.createElement('canvas');
   c.width = 512; c.height = 128;
   const g = c.getContext('2d')!;
-  g.fillStyle = '#0f6b3c';
+  g.fillStyle = '#1a4f9e';
   g.fillRect(0, 0, 512, 128);
   g.strokeStyle = '#ffffff';
   g.lineWidth = 6;
@@ -28,11 +32,12 @@ function bladeTexture(th: string, en: string) {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 4;
+  bladeCache.set(th + '|' + en, t);
   return t;
 }
 
-const shortTh = (s: string) => s.replace(/^ถนน\s*/, 'ถ.').replace(/^ซอย\s*/, 'ซ.');
-const shortEn = (s: string) => s.replace(/\bRoad\b/i, 'Rd.').replace(/\bSoi\b/i, 'Soi');
+export const shortTh = (s: string) => s.replace(/^ถนน\s*/, 'ถ.').replace(/^ซอย\s*/, 'ซ.');
+export const shortEn = (s: string) => s.replace(/\bRoad\b/i, 'Rd.').replace(/\bSoi\b/i, 'Soi');
 
 export function buildStreetSigns(data: CityData, centre: THREE.Vector2, max = 12) {
   const group = new THREE.Group();

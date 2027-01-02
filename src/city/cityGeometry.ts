@@ -927,14 +927,25 @@ export function fitRoadsBetweenBuildings(data: CityData): { shifted: number; nar
     }
     if (!any) return;
     // smooth the offsets (a road doesn't jog sideways) but keep the full push where it is needed
-    const sm = new Float32Array(m);
+    // envelope: every sample keeps the full push it needs, tapering linearly to zero over ~12 m either side
+    // (a real street bends gently, it does not jog around each building)
+    const TAPER = 8;
+    const env = new Float32Array(m);
     for (let j = 0; j < m; j++) {
-      let best = 0;
-      for (let q = Math.max(0, j - 4); q <= Math.min(m - 1, j + 4); q++) {
-        const fall = 1 - Math.abs(q - j) / 5; const v = off[q] * fall;
-        if (Math.abs(v) > Math.abs(best)) best = v;
+      let pos = 0, neg = 0;
+      for (let q = Math.max(0, j - TAPER); q <= Math.min(m - 1, j + TAPER); q++) {
+        const v = off[q] * (1 - Math.abs(q - j) / (TAPER + 1));
+        if (v > pos) pos = v; else if (v < neg) neg = v;
       }
-      sm[j] = best;
+      // pushes both ways nearby (buildings on both sides): take their middle rather than flipping sample to sample
+      env[j] = pos && neg ? (pos + neg) / 2 : pos || neg;
+    }
+    // then two passes of a 5-tap average to round off the corners of the taper
+    let sm = env;
+    for (let pass = 0; pass < 2; pass++) {
+      const nx2 = new Float32Array(m);
+      for (let j = 0; j < m; j++) { let a = 0, c = 0; for (let q = Math.max(0, j - 2); q <= Math.min(m - 1, j + 2); q++) { a += sm[q]; c++; } nx2[j] = a / c; }
+      sm = nx2;
     }
     const Q: number[] = [];
     for (let j = 0; j < m; j++) {
