@@ -63,7 +63,10 @@ export class SaveSystem {
   private posT = 0;
   /** set while leaving to load a save: the old spot must not overwrite the loaded one */
   hold = false;
-  private cloudT = 0;
+  /** first cloud backup shortly after starting, then every 2 minutes when something changed */
+  private cloudT = 45;
+  private lastSent = '';
+  private btnT = 0;
   private toastFn: (html: string) => void;
   constructor(private zone: string, private getPos: () => { x: number; z: number; h: number }, toast: (html: string) => void) {
     this.toastFn = toast;
@@ -75,7 +78,8 @@ export class SaveSystem {
     this.panel.addEventListener('click', (e) => void this.onClick(e));
     this.panel.addEventListener('pointerdown', (e) => e.stopPropagation());
     addEventListener('pagehide', () => this.savePos());
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { this.savePos(); void this.cloud(true); } });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { this.savePos(); if (this.auto()) void this.cloud(true, true); } });
+    this.label();
   }
   get open() { return this.panel.style.display === 'block'; }
   close() { this.panel.style.display = 'none'; }
@@ -93,24 +97,38 @@ export class SaveSystem {
     this.posT -= dt;
     if (this.posT <= 0) { this.posT = 5; this.savePos(); }
     this.cloudT -= dt;
-    if (this.cloudT <= 0) { this.cloudT = 300; if (this.code() && this.auto()) void this.cloud(true); }
+    if (this.cloudT <= 0) { this.cloudT = 120; if (this.auto()) void this.cloud(true, true); }
+    if (this.btnT > 0) { this.btnT -= dt; if (this.btnT <= 0) this.label(); }
+  }
+  /** the 💾 button shows the auto-save state */
+  label(flash?: string) {
+    const b = document.getElementById('saveBtn');
+    if (!b) return;
+    if (flash) { b.textContent = flash; this.btnT = 2.5; return; }
+    b.textContent = this.auto() ? '💾 เซฟอัตโนมัติ' : '💾 บันทึก';
   }
 
   /** upload this browser's city save under the save code (making one the first time) */
-  async cloud(quiet = false) {
+  async cloud(quiet = false, auto = false) {
     let code = this.code();
     if (!code) {
-      if (quiet) return false;
+      if (quiet && !auto) return false;
       const a = new Uint32Array(16); crypto.getRandomValues(a);
       code = Array.from(a, (v) => ALPH[v % ALPH.length]).join('');
       lsSet('city_save_code', code);
     }
     this.savePos();
+    const data = snapshot();
+    // skip the upload when nothing but the clock changed since the last one
+    const sig = JSON.stringify({ ...data, city_resume: (() => { try { const r = JSON.parse(data.city_resume ?? 'null') as Resume | null; return r ? `${r.zone}:${Math.round(r.x)}:${Math.round(r.z)}` : ''; } catch { return ''; } })() });
+    if (quiet && sig === this.lastSent) return true;
     try {
-      const r = await fetch('/api/save', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, data: snapshot() }), keepalive: quiet });
+      const r = await fetch('/api/save', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, data }), keepalive: quiet });
       const j = (await r.json()) as { ok?: boolean; error?: string };
       if (!j.ok) throw new Error(j.error ?? String(r.status));
       lsSet('city_save_cloud_at', String(Date.now()));
+      this.lastSent = sig;
+      if (auto) this.label('✓ เซฟแล้ว');
       return true;
     } catch (e) {
       if (!quiet) this.toastFn(`บันทึกขึ้นคลาวด์ไม่สำเร็จ (${String((e as Error).message)}) ลองใหม่อีกครั้ง`);
@@ -176,13 +194,13 @@ export class SaveSystem {
     const zoneName = ZONES.find((z) => z.id === this.zone)?.name ?? this.zone;
     this.panel.innerHTML = `<button data-a="close" aria-label="ปิด" style="position:absolute;right:8px;top:6px;background:none;border:0;color:var(--muted);font-size:20px;cursor:pointer">×</button>
       <h3 style="margin:0 0 4px;font-size:16px;color:var(--gold)">💾 บันทึกเกม</h3>
-      <div style="color:var(--muted);font-size:12px;margin-bottom:8px">เกมบันทึกในเครื่องนี้ให้อัตโนมัติทุกครั้งที่มีอะไรเปลี่ยน (${size} รายการ) · ตำแหน่งแมวล่าสุด: ${zoneName} · ${when(last)}<br>เปิดเกมครั้งหน้าจะเริ่มตรงที่ค้างไว้เลย</div>
+      <div style="color:var(--muted);font-size:12px;margin-bottom:8px">เกมบันทึกในเครื่องนี้ให้อัตโนมัติทุกครั้งที่มีอะไรเปลี่ยน (${size} รายการ) · ตำแหน่งแมวล่าสุด: ${zoneName} · ${when(last)}<br>เปิดเกมครั้งหน้าจะเริ่มตรงที่ค้างไว้เลย${this.auto() ? '<br>☁️ เซฟขึ้นคลาวด์อัตโนมัติทุก 2 นาทีที่มีความคืบหน้า และตอนปิด/สลับแอป' : ''}</div>
       <div style="border-top:1px solid rgba(255,255,255,0.08);padding:8px 0">
         <b>☁️ บันทึกขึ้นคลาวด์</b> — เล่นต่อเครื่องอื่นได้ด้วยรหัสบันทึก
-        ${code ? `<div style="margin:6px 0;font-size:18px;letter-spacing:1px;color:#ffe08a;font-weight:700;user-select:all">${fmtCode(code)}</div><div style="color:var(--muted);font-size:11px">จดรหัสนี้ไว้ อย่าให้คนอื่น (ใครมีรหัสก็โหลดและเขียนทับเซฟได้) · บันทึกขึ้นคลาวด์ล่าสุด ${when(cloudAt)}</div>` : '<div style="color:var(--muted);font-size:11px;margin:4px 0">ยังไม่มีรหัส กดปุ่มเพื่อสร้าง</div>'}
+        ${code ? `<div style="margin:6px 0;font-size:18px;letter-spacing:1px;color:#ffe08a;font-weight:700;user-select:all">${fmtCode(code)}</div><div style="color:var(--muted);font-size:11px">จดรหัสนี้ไว้ อย่าให้คนอื่น (ใครมีรหัสก็โหลดและเขียนทับเซฟได้) · บันทึกขึ้นคลาวด์ล่าสุด ${when(cloudAt)}</div>` : `<div style="color:var(--muted);font-size:11px;margin:4px 0">${this.auto() ? 'รหัสจะถูกสร้างและเซฟให้อัตโนมัติหลังเล่นไม่ถึง 1 นาที (หรือกดปุ่มเพื่อสร้างตอนนี้)' : 'ยังไม่มีรหัส กดปุ่มเพื่อสร้าง'}</div>`}
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
           <button class="btn gold" data-a="cloud">${code ? 'บันทึกตอนนี้' : 'สร้างรหัส + บันทึก'}</button>
-          ${code ? `<button class="btn" data-a="copy">คัดลอกรหัส</button><button class="btn" data-a="auto">สำรองอัตโนมัติทุก 5 นาที: ${this.auto() ? 'เปิด' : 'ปิด'}</button>` : ''}
+          ${code ? `<button class="btn" data-a="copy">คัดลอกรหัส</button>` : ''}<button class="btn" data-a="auto">เซฟขึ้นคลาวด์อัตโนมัติ: ${this.auto() ? 'เปิด' : 'ปิด'}</button>
         </div>
       </div>
       <div style="border-top:1px solid rgba(255,255,255,0.08);padding:8px 0">
@@ -201,9 +219,9 @@ export class SaveSystem {
     if (!b) return;
     const a = b.dataset.a;
     if (a === 'close') this.close();
-    else if (a === 'cloud') { b.textContent = 'กำลังบันทึก…'; if (await this.cloud()) this.toastFn('☁️ บันทึกขึ้นคลาวด์แล้ว'); this.openPanel(); }
+    else if (a === 'cloud') { b.textContent = 'กำลังบันทึก…'; this.lastSent = ''; if (await this.cloud()) this.toastFn('☁️ บันทึกขึ้นคลาวด์แล้ว'); this.openPanel(); }
     else if (a === 'copy') { const c = this.code(); if (c) void navigator.clipboard?.writeText(fmtCode(c)).then(() => this.toastFn('คัดลอกรหัสแล้ว'), () => {}); }
-    else if (a === 'auto') { lsSet('city_save_auto', this.auto() ? '0' : '1'); this.openPanel(); }
+    else if (a === 'auto') { lsSet('city_save_auto', this.auto() ? '0' : '1'); this.label(); this.openPanel(); }
     else if (a === 'load') await this.loadCode((this.panel.querySelector('#saveCodeIn') as HTMLInputElement).value);
     else if (a === 'file') this.download();
     else if (a === 'import') this.pickFile();
