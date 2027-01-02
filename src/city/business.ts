@@ -214,11 +214,15 @@ export class Business {
         const sh = saved.shops[i];
         if (this.plotMap.has(sh.plot) && !used.has(sh.plot)) { used.add(sh.plot); moved[i] = sh.plot; matched++; continue; }
         const [x, z] = plotPos(sh.plot);
-        let best: number | null = null, bd = sh.owner === 'me' ? 80 : 10;
+        // the player's own shops are never dropped: they take the nearest free plot however far the map moved
+        let best: number | null = null, bd = sh.owner === 'me' ? Infinity : 10;
         for (const p of this.plots) { if (used.has(p.id)) continue; const d = Math.hypot(p.x - x, p.z - z); if (d < bd) { bd = d; best = p.id; } }
         if (best !== null) { used.add(best); moved[i] = best; if (bd < 10) matched++; }
       }
-      const foreign = legacy && saved.shops.length > 0 && matched / saved.shops.length < 0.6;
+      // "foreign": an untagged save found while a district OTHER than Tha Phae looks for one (before per-district
+      // saves every district wrote 'city_biz'), whose plots don't match here — leave it alone for Tha Phae.
+      // Tha Phae owns 'city_biz', so a save there is always its own, however far the plots moved.
+      const foreign = legacy && zone !== 'thaphae' && saved.shops.length > 0 && matched / saved.shops.length < 0.6;
       if (moved.some((m, i) => m !== saved.shops[i].plot) || foreign) try { localStorage.setItem(`${this.key}_backup`, JSON.stringify(saved)); } catch { /* */ }
       if (!foreign) {
         saved.shops = saved.shops.filter((sh, i) => { const m = moved[i]; if (m === null) return false; sh.plot = m; return true; });
