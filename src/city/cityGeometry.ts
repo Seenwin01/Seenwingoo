@@ -937,8 +937,8 @@ export function fitRoadsBetweenBuildings(data: CityData): { shifted: number; nar
         const v = off[q] * (1 - Math.abs(q - j) / (TAPER + 1));
         if (v > pos) pos = v; else if (v < neg) neg = v;
       }
-      // pushes both ways nearby (buildings on both sides): take their middle rather than flipping sample to sample
-      env[j] = pos && neg ? (pos + neg) / 2 : pos || neg;
+      // a sample that needs a push gets exactly that push; in between, the bigger of the tapered neighbours
+      env[j] = off[j] !== 0 ? off[j] : pos >= -neg ? pos : neg;
     }
     // then two passes of a 5-tap average to round off the corners of the taper
     let sm = env;
@@ -947,6 +947,8 @@ export function fitRoadsBetweenBuildings(data: CityData): { shifted: number; nar
       for (let j = 0; j < m; j++) { let a = 0, c = 0; for (let q = Math.max(0, j - 2); q <= Math.min(m - 1, j + 2); q++) { a += sm[q]; c++; } nx2[j] = a / c; }
       sm = nx2;
     }
+    // the averaging must not take back a push a sample really needs (same direction, at least as far)
+    for (let j = 0; j < m; j++) if (off[j] !== 0 && Math.sign(off[j]) === Math.sign(sm[j] || off[j]) && Math.abs(off[j]) > Math.abs(sm[j])) sm[j] = off[j];
     const Q: number[] = [];
     for (let j = 0; j < m; j++) {
       Q.push(P[j * 2] + N[j * 2] * sm[j], P[j * 2 + 1] + N[j * 2 + 1] * sm[j]);
