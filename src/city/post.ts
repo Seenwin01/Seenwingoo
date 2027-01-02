@@ -51,7 +51,11 @@ export function makePost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, uiSc
   renderer.toneMapping = THREE.NoToneMapping;
   const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 0 });
   composer.addPass(new RenderPass(scene, camera));
-  const w = window.innerWidth, h = window.innerHeight;
+  // N8AO works in drawing-buffer pixels: on a screen scaled by 125 % (devicePixelRatio 1.25) the CSS size is 0.8×
+  // the buffer, and an AO computed at the CSS size lands shifted towards a corner — dark "shadows" of people and
+  // objects a metre or two away from them. Always size it from the renderer's drawing buffer.
+  const buf = (): [number, number] => { const v = renderer.getDrawingBufferSize(new THREE.Vector2()); return [v.x, v.y]; };
+  const [w, h] = buf();
   let n8: N8AOPostPass | null = null;
   if (opts.ao) {
     // soft darkening in corners, under eaves and where walls meet the ground (half resolution: fast)
@@ -82,7 +86,7 @@ export function makePost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, uiSc
       renderer.render(uiScene, camera);
       renderer.autoClear = true;
     },
-    setSize(w2, h2) { composer.setSize(w2, h2); n8?.setSize(w2, h2); },
+    setSize(w2, h2) { composer.setSize(w2, h2); const [bw, bh] = buf(); n8?.setSize(bw, bh); },
     setNight(k) {
       bloom.intensity = 0.3 + k * 0.9;
       bloom.luminanceMaterial.threshold = 0.9 - k * 0.3;
